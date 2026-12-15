@@ -1,7 +1,10 @@
-# xiumi-assistant
+# xiumi-assistant Plus
 
-[![Version](https://img.shields.io/badge/version-0.2.0-4d6bfe?style=flat-square)](https://github.com/alk233/xiumi-assistant/releases)
-[![License](https://img.shields.io/github/license/alk233/xiumi-assistant?style=flat-square)](https://github.com/alk233/xiumi-assistant/blob/main/LICENSE)
+> 基于 [alk233/xiumi-assistant](https://github.com/alk233/xiumi-assistant) v0.2.0 的 Plus 增强分支，保留原 MIT 授权与署名。本分支针对 2026-12 秀米当前编辑器做了多段独立 cell、compose、对齐、保存读回与模板库切换等修复和增强。
+> 详细变更见 [docs/PLUS_CHANGELOG.md](docs/PLUS_CHANGELOG.md)。
+
+[![Version](https://img.shields.io/badge/version-0.3.0-4d6bfe?style=flat-square)](https://github.com/www1223990/xiumi-assistant-plus/releases)
+[![License](https://img.shields.io/github/license/www1223990/xiumi-assistant-plus?style=flat-square)](https://github.com/www1223990/xiumi-assistant-plus/blob/main/LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.1.5--rc.1-4d6bfe?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![platform](https://img.shields.io/badge/platform-Windows%20%2B%20Edge-4d6bfe?style=flat-square)](#)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
@@ -12,7 +15,7 @@
 让 AI 像人一样点进去——新建图文、挑模板、插图、设样式、保存——每一步都在你眼前发生，
 你随时可以接手。
 
-以 Cordis 插件交付，Host + Client 双半，17 个工具，零 `@deepseek-ai/*` 运行时依赖。
+以 Cordis 插件交付，Host + Client 双半，18 个工具，零 `@deepseek-ai/*` 运行时依赖。
 
 ---
 
@@ -82,13 +85,14 @@ DOM 只是渲染结果，你改它，Angular 不知道，保存时当然按模�
 - **可见浏览器** — 固定 `headless=False`，开在你有显示器的那台机器上，随时接管
 - **Angular 模型写入** — 正文、样式、背景都写 `scope.cell` / `scope.comp`，保存必持久
 - **模板库真实组件** — 标题、分割线、卡片从秀米模板库里的免费组件挑，不是手打符号
-- **保存独立读回核验** — 保存后另开一个页面重新读，比对完整模型哈希，不一致就报 `saveVerified: false`
+- **保存独立读回核验** — 另开页面读取并比较完整模型哈希与语义签名；整页 wrapper 被秀米重排但文本/样式/图片顺序一致时仍可确认，不一致就报 `saveVerified: false`
 - **每段独立单元格** — 每段文本一个 cell，和人工在秀米里排版的结构一致
+- **对齐控制** — `xiumi_write` 段落可用 `{text, align}`，`xiumi_compose` 文本块可用 `align`，`xiumi_edit` set_cell 可用 `align`，支持 left/center/right/justify
 - **就地编辑** — 改旧文用 `xiumi_edit`，不新建；新建多少篇，「我的图文」里就多多少条垃圾
 - **容量守卫** — 图库 100 张、图文 30 篇，快满前主动提醒，绝不自动删用户内容
 - **持续学习** — 学参考推文的排版规则、记模板库目录结构，下次不用重新找
 
-## 17 个工具
+## 18 个工具
 
 | 工具 | 干什么 |
 |---|---|
@@ -96,9 +100,9 @@ DOM 只是渲染结果，你改它，Angular 不知道，保存时当然按模�
 | `xiumi_browser` | 开/关浏览器、查状态、站内导航（返回/首页/编辑器/列表）、截图 |
 | `xiumi_login` | 登录：自动填（读本机 config）、等用户扫码、退出账号 |
 | `xiumi_articles` | 图文列表、打开、新建、保存 |
-| `xiumi_write` | 往当前稿写正文（纯文本 / 带样式的 HTML） |
-| `xiumi_edit` | **就地**增删改：inspect / replace_body / set_cell / clear_cell / append_cell |
-| `xiumi_compose` | 一次性组合：create（从零）/ layout-only（只排版，一字不改） |
+| `xiumi_write` | 往当前新建稿写正文；多段自动拆成独立 cell，段落可带 `align` |
+| `xiumi_edit` | **就地**增删改：inspect / replace_body / set_cell / clear_cell / append_cell；`set_cell` 可用 `align` |
+| `xiumi_compose` | 一次性组合：create（从零）/ layout-only（只排版，一字不改）；文本块可带 `align` |
 | `xiumi_review` | 给当前稿打分（100 分制 + 五维评分 + 可执行的修改建议），只读不保存 |
 | `xiumi_reference` | 按链接学别人的排版，存为可复用的风格档案 |
 | `xiumi_template` | 搜秀米模板库、套用模板 |
@@ -109,6 +113,7 @@ DOM 只是渲染结果，你改它，Angular 不知道，保存时当然按模�
 | `xiumi_image_insert` | 按锚点文字把图库图片插到对应段落后面 |
 | `xiumi_image_manifest` | 批量插图：按 manifest 里的锚点一次插多张 |
 | `xiumi_quota` | 查容量、清理指定条目（需要 `confirm=true`，且只删你点名的） |
+| `xiumi_delete_cells` | 删除正文图片 cell；`dryRun=true` 统计，实际删除必须 `confirm=true`，执行前先 inspect 核对范围 |
 
 ## R1–R17 硬性规则
 
@@ -149,14 +154,15 @@ pip install playwright==1.64.1
 ```
 
 不需要 `playwright install`——插件复用系统已有的 Microsoft Edge。
+若这个解释器不在系统 PATH 中，请在插件配置 `pythonPath` 中填写它的路径，或设置用户环境变量 `XIUMI_PYTHON`（Windows 下重启 DSH 后生效）。
 
 ### 第二步：装插件
 
 部署到 DSH profile：
 
 ```bash
-# 从 GitHub 安装
-npx @deepseek-ai/dsh plugin --profile <profile> add github:alk233/xiumi-assistant
+# 从 GitHub 安装（Plus 分支）
+npx @deepseek-ai/dsh plugin --profile <profile> add github:www1223990/xiumi-assistant-plus
 
 # 或本地开发（link 方式）
 npx @deepseek-ai/dsh plugin --profile <profile> add "file:/path/to/xiumi-assistant"
@@ -182,7 +188,9 @@ npx @deepseek-ai/dsh --profile <profile> --dump-config
 4. 点「登录秀米」——插件自动填账号密码并提交
 5. 如果秀米要求验证码，在弹出的窗口里手动完成
 
-浏览器会一直开着，登录态在窗口里，**不保存、不复用**。关掉窗口下次要重新登录。
+浏览器会一直开着；它使用独立的持久化 Edge 配置目录（`%LOCALAPPDATA%\xiumi-assistant\edge-profile`），
+重启 DSH 或浏览器后登录态通常仍然保留。点「退出账号」会清除浏览器登录态；是否同时清空
+本机保存的账号密码由调用参数决定（设置页的退出按钮清空凭据）。
 
 ## 设置页用法
 
@@ -233,8 +241,8 @@ npx @deepseek-ai/dsh --profile <profile> --dump-config
 
 ## 凭据与安全
 
-- 账号密码只保存在 `~/.xiumi-assistant/config.json`，文件权限设为仅当前用户可读写
-- 密码不进源码、不进日志、不进工具返回值
+- 账号密码以明文保存在 `~/.xiumi-assistant/config.json`，文件权限设为仅当前用户可读写
+- 密码不进源码、不进日志；设置页同源接口会读取该文件以回填输入框/支持“显示”，因此接口只接受本机回环且校验 Host/Origin/Sec-Fetch-Site
 - HTTP 接口只接受 `127.0.0.1` 同源请求，响应带 `no-store`
 - 插件不连任何第三方服务器，所有操作都在本机浏览器里
 
@@ -244,12 +252,15 @@ npx @deepseek-ai/dsh --profile <profile> --dump-config
 - **秀米没有公开 API**，所有功能都依赖浏览器自动化。秀米前端改版可能导致插件失效
 - **模板库只处理免费素材**，VIP/付费素材跳过并计数
 - **不发公众号**。这个插件只做秀米侧的图文排版，发布到公众号需要另走微信公众平台
+- **模板库分类与搜索框互斥**：Plus 对“分类 + 关键词”组合查询使用目录词汇做本地过滤，标签不规范的模板可能被漏掉或误收
+- **`xiumi_delete_cells` 计数包含组件内可定位到的图片**：执行前必须 `dryRun=true` 并 `xiumi_edit inspect` 核对，实际删除必须显式 `confirm=true`
+- **图片批量 manifest 仍需人工核对顺序**，尤其是多锚点跨组件时；本分支没有改变秀米侧组件结构
 
 ## 架构
 
 ```
 DSH Agent
-    │  工具调用（17 个 xiumi_* 工具）
+    │  工具调用（18 个 xiumi_* 工具）
     ▼
 ┌─────────────────────────────────────┐
 │  index.js（Host 半部）              │  1. 校验硬性规则门禁（未读指南 → 拒绝）
@@ -269,8 +280,8 @@ DSH Agent
 
 **Host 半部**（`index.js`）
 
-- `inject = ['tools', 'webServer']`，注册 17 个工具和 `/__xiumi/*` 路由
-- 规则门禁：`xiumi_guide action=guide` 会写入 `gate.at`，产出型工具（write/edit/compose/component）
+- `inject = ['tools', 'webServer']`，注册 18 个工具和 `/__xiumi/*` 路由
+- 规则门禁：`xiumi_guide action=guide` 会写入 `gate.at`，产出型工具（write/edit/compose/component/delete_cells 实际删除）
   在 `execute` 开头检查，没读过或超过 60 分钟就直接抛错
 - 长驻 Python 子进程，通过 stdin/stdout 的 JSON 行协议通信，请求带自增 id 和超时
 - Python 解释器按「配置里的 pythonPath → `XIUMI_PYTHON` → 系统 python/python3」逐级探测，
@@ -301,20 +312,22 @@ DSH Agent
 
 ## 已验证
 
-以下都是在真实浏览器里跑过的，不是 mock：
+以下为 Plus 分支在 DSH 0.3.0-rc.2 + Windows Edge + 秀米实时页面上的回归结果（2026-12-15）：
 
 | 项目 | 结果 |
 |---|---|
-| 创建图文 + 插模板组件 + 写正文 + 保存 | ✅ 重开后内容与样式完整 |
-| 保存独立读回核验 | ✅ `saveVerified: true`，模型哈希一致 |
-| 就地改旧文（`xiumi_edit replace_body`） | ✅ 同一篇内组件保留、正文整篇换掉 |
-| 只排版模式（`layout-only`）改一个字 | ✅ 内容指纹不一致，拒绝写入 |
-| 图片按段落落位 | ✅ 串行插图，每张落在对应段落之后 |
-| 密码错误 | ✅ 8 秒内识别并返回 `loginFailed`，不再死等 |
-| 验证码 | ✅ 返回 `captchaRequired`，提示用户手动完成 |
-| 容量守卫 | ✅ 图库/图文快满时主动提醒，不自动删 |
-| 编辑测试 | ✅ `node --test` 62 pass / `pytest` 27 passed |
+| 多段 `xiumi_write` | ✅ 5 段写成 5 个独立 cell；left/center/right/justify 对齐生效 |
+| `xiumi_compose` create | ✅ 8 个文本块 + 2 张图库图片；标题/正文/引用/图片顺序正确 |
+| 图片上传、单图与 manifest 批量 | ✅ 按锚点落位，2/2 批量插入 ledger 一致 |
+| 模板组件 | ✅ 免费组件插入；`original` 匹配填充正确，无 `original` 时跳过编号格 |
+| 模板库面板切换 | ✅ 从图库切回模板库后组件/搜索可用，只读列表会自动关闭弹窗 |
+| 保存独立读回 | ✅ 模型哈希不一致但语义签名一致时可确认保存；标题/正文/图片/顺序一致 |
+| `xiumi_edit` | ✅ inspect / set_cell / append_cell / align 参数回归 |
+| 编辑测试 | ✅ `node --test` 64 pass / `pytest` 30 passed |
 | 隐私扫描 | ✅ `privacy-check` PASS (0 findings, 0 warnings) |
+
+说明：上游 README 曾列出的登录错误、验证码、容量守卫、layout-only、replace_body 等历史验证项，
+本次 Plus 回归没有逐项重跑，因此不把旧结果当作本次已复验。
 
 ## 从源码安装（开发）
 
@@ -342,7 +355,7 @@ node scripts/privacy-check.mjs
 
 本项目基于 **MIT 许可证** 发布。
 
-- 本仓库的授权文本：[LICENSE](https://github.com/alk233/xiumi-assistant/blob/main/LICENSE)（这是你这个项目实际适用的法律文本）
+- 本仓库的授权文本：[LICENSE](https://github.com/www1223990/xiumi-assistant-plus/blob/main/LICENSE)（保留上游版权声明）
 - MIT 协议原文说明：[opensource.org/license/mit](https://opensource.org/license/mit)（Open Source Initiative 的官方页面）
 - 中文化的协议解读：[choosealicense.com/licenses/mit](https://choosealicense.com/licenses/mit/)（GitHub 官方）
 

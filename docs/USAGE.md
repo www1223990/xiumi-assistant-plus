@@ -1,6 +1,6 @@
 # 秀米图文助手 · 使用手册
 
-它在DSH中用可见的Edge窗口操作秀米，支持写新稿、改现稿、编排图片、免费模板与素材，以及学习外部文章的制作方法。当前源码有21个工具，包含新增的 `xiumi_guide`。修改文件或更新bundle后须重新加载插件；**当前尚未完成DSH内真实保存的端到端实测**，不能把文档更新理解为宿主已验证可用。
+它在DSH中用可见的Edge窗口操作秀米，支持写新稿、改现稿、编排图片、免费模板与素材，以及学习外部文章的制作方法。当前源码有18个工具，包含 `xiumi_guide` 与 `xiumi_delete_cells`。修改 Python 代码或更新 bundle 后须重新加载插件；Plus 分支已在 DSH 0.3.0-rc.2 上做过真实保存与读回回归，具体覆盖和限制见 [README 的已验证表](../README.md#已验证)。
 
 安装细节见 [README](../README.md)，制作方法见 [PRODUCTION_GUIDE](PRODUCTION_GUIDE.md)，积累机制见 [LEARNING](LEARNING.md)。
 
@@ -10,7 +10,7 @@
 2. 由DSH安装并启用bundle；找不到“秀米助手”设置分区时先检查插件是否加载。设置 `pythonPath` 后也要重新加载插件。
 3. 点“打开浏览器”，在可见窗口扫码或输入账号密码；验证码由你自己完成。也可使用设置页“登录秀米”填写已配置凭据。
 4. 设置页账号密码保存在本机用户目录 `~/.xiumi-assistant/config.json`，密码默认圆点显示；浏览器配置目录保留cookie。它们不会随源码打包，不能把配置文件发到日志或聊天。**点“退出账号”会同时清除浏览器登录态、清空该文件里的账号与密码（主题保留），设置页输入框随之变空**；只想退登录态、保留凭据时用 `xiumi_login action=logout clearCredentials=false`。
-5. 首次更新后的验收先选一篇你明确指定的稿件，检查预览、显式保存与独立读回结果。当前更新未自动重载DSH，也未完成这项真实保存验证。
+5. 修改/更新代码后的验收先选一篇你明确指定的稿件，检查预览、显式保存与独立读回结果；改 Python bridge 后需要重载插件或重启桥接进程。
 
 ## 开始制作时怎么说
 
@@ -39,6 +39,12 @@
 只有你明确要新文章时才新建。先把主题、结构和素材顺序形成可检查的方案；`xiumi_compose mode=create` 支持 `dryRun=true` 预检。新稿写入、模板和配图动作仍受确认与目标绑定约束。
 
 `xiumi_write` 和 `xiumi_compose create` 保留默认保存行为；若你要“先预览”，助手必须显式 `save=false`。只允许写稿却未要求立即保存时，应先说明保存策略。后续再次调整模板或图片后，要重新检查并按授权保存。
+
+### 对齐与多段写入
+
+- `xiumi_write` 的 `paragraphs` 每项可写纯文本，或 `{text, align}`；`align` 支持 `left` / `center` / `right` / `justify`，顶层 `align` 是默认值。
+- `xiumi_compose` 的文本 block 可写 `align`；`xiumi_edit action=set_cell` 也可传 `align` 快捷设置 textAlign。
+- 多段写入会为每段创建独立 cell；创建后建议 `xiumi_edit action=inspect` 核对 cell 数量和顺序。
 
 ## 保存是否真的完成
 
@@ -85,7 +91,6 @@
 
 ## 工具索引与限制
 
-17个工具分为：浏览与检查 `xiumi_browser`（open/status/close/站内导航/截图）+ `xiumi_login`；文章 `xiumi_articles/xiumi_edit/xiumi_write/xiumi_compose/xiumi_review`；学习 `xiumi_guide/xiumi_reference`；模板素材 `xiumi_catalog/xiumi_template/xiumi_component/xiumi_asset`；图片与容量 `xiumi_upload/xiumi_image_insert/xiumi_image_manifest/xiumi_quota`（status/cleanup）。具体动作见 [README工具清单](../README.md)。
+18个工具分为：浏览与检查 `xiumi_browser`（open/status/close/站内导航/截图）+ `xiumi_login`；文章 `xiumi_articles/xiumi_edit/xiumi_write/xiumi_compose/xiumi_review`；学习 `xiumi_guide/xiumi_reference`；模板素材 `xiumi_catalog/xiumi_template/xiumi_component/xiumi_asset`；图片与容量 `xiumi_upload/xiumi_image_insert/xiumi_image_manifest/xiumi_delete_cells/xiumi_quota`（status/cleanup）。具体动作见 [README工具清单](../README.md)。
 
 主要支持Windows与系统Edge；需要本机运行依赖，不自动发布到微信公众号。页面改版可能使选择器失效，届时应如实停止。交互、手机与微信端须分别实测；保存验收已做过无图与有图两轮真实端到端实测，更新代码后需重载插件。
-

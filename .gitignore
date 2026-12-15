@@ -13,3 +13,4 @@ dist/
 Thumbs.db
 .DS_Store
 Desktop.ini
+node_modules.orig/

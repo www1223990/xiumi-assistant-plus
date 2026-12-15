@@ -1,9 +1,9 @@
 {
   "name": "@local/xiumi-assistant",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Visible-browser Xiumi editor assistant for DSH",
+  "description": "Visible-browser Xiumi editor assistant for DSH (Plus fork)",
   "author": "alk233",
   "license": "MIT",
   "exports": {

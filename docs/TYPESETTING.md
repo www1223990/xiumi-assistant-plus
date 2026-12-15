@@ -7,6 +7,7 @@
 1. **硬规定**：先 `xiumi_guide(action="guide", intent="阅读目标、题材、平台与限制")` 读指导，未读时写入类工具直接拒绝、60 分钟内有效；外部样例用 `action=learn`、`url`。
 2. 现稿先 `xiumi_articles action=open` → `xiumi_edit action=inspect`，核对 `articleId`、`revision` 与cell列表。改现稿不得以新建代替。
 3. 写动作必须 `confirm=true`；多格 `replace_body` 明确 `cellIndexes`，单格用本次检查的 `cellIndex`，未选组件不动。可带 `expectedRevision`；结构变化后重新inspect。
+   对齐可在写入时声明：`xiumi_write` 段落 `{text, align}`、`xiumi_compose` 文本块 `align`、`xiumi_edit set_cell` 的 `align`；可选 left/center/right/justify。
 4. `save=false` 仅预览。离开脏稿前显式保存确认，或按用户明确要求 `discard=true`；导航不自动保存。超时/取消先inspect对账，不直接重试。
 5. 保存检查 `saved` 和 `saveVerified`；后者需独立页面比较正文模型、样式和图片顺序，不能只看提示、ID或字数。做完 `xiumi_review` 与截图检查；手机、微信端、交互分别实测。
 6. 用 `xiumi_guide action=feedback` 反馈已验证效果；自己的作品只算实践，不增加外部样例证据。
@@ -21,4 +22,3 @@
 - 组件文字是否可改，要看当前模型、文字格及填充结果并复查。`filled:[]` 不足以证明字在图片里；不能把不可填组件当成功写入。标题优先保留文字层，图形用组件、CSS、SVG或有权使用的媒体；不用手打装饰字符模拟图形。
 
 样例测量和适用条件见 [批次A](research/layout-a.md)、[批次B](research/layout-b.md)。桌面预览数值、SVG内部坐标、编辑器可填性、手机显示和微信兼容是不同的验证对象。
-

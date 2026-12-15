@@ -44,6 +44,7 @@
 1. **取得指引**：先调用 `xiumi_guide action=guide`。用户给外部样例时，调用 `xiumi_guide(action="learn", url="外部样例链接")`，只积累可泛化方法；读取失败要报告，不能凭空补成已学习。
 2. **绑定目标**：修改现稿先 `xiumi_articles action=open`，再 `xiumi_edit action=inspect`，取得并核对 `articleId`、`revision` 和明确cell列表。区分正文、图片、组件及应保留部分。用户要求改现稿时不得新建替代。
 3. **形成局部计划**：将内容和样式改动映射到本次inspect返回的格。多格 `replace_body` 必须提供明确的 `cellIndexes`；未选组件不动。单格使用对应 `cellIndex`。可带 `expectedRevision` 防止旧计划覆盖新状态；文章结构改变后重新inspect，不能沿用旧编号。
+   对齐可用 `align` 声明（left/center/right/justify）：`xiumi_write` 的段落对象、`xiumi_compose` 的文本 block、`xiumi_edit` 的 set_cell 均支持。
 4. **执行并预览**：`xiumi_edit` 所有写动作都必须 `confirm=true`，其含义是执行已获授权的具体范围。`save=false` 只产生未保存预览。需要离开脏稿时，显式保存确认或按用户明确要求传 `discard=true`；导航、切稿和关闭不会偷偷代为保存。
 5. **保存对账**：需要保存时使用 `xiumi_articles(action="save", confirm=true)` 或已授权写动作的显式保存选项。分别检查 `saved` 与 `saveVerified`：前者是保存操作结果，后者必须来自独立页面读取并比较正文模型、样式、组件及图片顺序。两者成功且无未解释差异，才报告保存完成；toast、文章ID、标题或字数相同均不能单独证明保存完整。
 6. **处理未知状态**：超时、取消、断连可能发生在写入之后。先inspect对账，确认实际结果与当前版本，再决定补做；不要直接重试，避免重复插图、重复组件或误覆盖。保存未验证时清楚报告未确认项。
@@ -54,4 +55,3 @@
 完成实测后，用 `xiumi_guide action=feedback` 按 `ruleIds` 记录 `outcome=success/failure`，写清适用任务与已验证效果。失败也应反馈，不能只积累“成功”。自己的作品只作为实践反馈，不能再当外部样例增加证据；重复来源不重复计数。
 
 依据见 [批次A](research/layout-a.md)、[批次B](research/layout-b.md) 及对应学习数据。区分 `observed`、`inferred` 与制作建议；置信度不等于用户偏好。B3含模板残留，圆图、横滑等只作条件性技法，不据此自动继承整套风格。六篇样例均未证明移动端、微信清洗后或原编辑器的逐项可编辑性。
-

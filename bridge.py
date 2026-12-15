@@ -54,6 +54,7 @@ from safety import (
     cell_model_is_empty,
     content_equivalent,
     model_digest,
+    semantic_model_signature,
     verify_readback,
 )
 from observations import observe_page
@@ -2263,11 +2264,17 @@ def _compose_norm_blocks(raw: Any) -> list[dict[str, Any]]:
             level = 0
         if kind == "heading" and level not in (1, 2):
             raise ValueError(f"blocks 第 {index + 1} 项 heading.level 只能是 1 或 2")
+        align = str(item.get("align") or "").strip().lower()
+        if align and align not in ("left", "center", "right", "justify"):
+            raise ValueError(
+                f"blocks 第 {index + 1} 项 align 只能是 left/center/right/justify"
+            )
         result.append(
             {
                 "type": kind,
                 "text": text,
                 "level": level if kind == "heading" else 0,
+                "align": align,
                 "blockIndex": index,
             }
         )
@@ -2458,6 +2465,7 @@ def _compose_block_style(block: dict[str, Any], theme: Any) -> dict[str, str]:
     tokens = _compose_theme_tokens(theme)
     kind = block["type"]
     level = int(block.get("level") or 1)
+    align = str(block.get("align") or "").strip().lower()
     if kind == "heading":
         size = tokens["title_size"] + (4 if level == 1 else 0)
         return {
@@ -2465,12 +2473,12 @@ def _compose_block_style(block: dict[str, Any], theme: Any) -> dict[str, str]:
             "fontWeight": str(tokens["title_weight"]),
             "lineHeight": str(tokens["title_line_height"]),
             "letterSpacing": f"{tokens['title_spacing']}px",
-            "textAlign": str(tokens["title_align"]),
+            "textAlign": align or str(tokens["title_align"]),
             "color": _cell_color(str(tokens["title_color"])),
             "marginBottom": "14px",
         }
     if kind == "quote":
-        return {
+        style = {
             "fontSize": _cell_font_size(f"{tokens['body_size']}px"),
             "lineHeight": str(tokens["body_line_height"]),
             "letterSpacing": f"{tokens['body_letter_spacing']}px",
@@ -2483,19 +2491,26 @@ def _compose_block_style(block: dict[str, Any], theme: Any) -> dict[str, str]:
             "borderLeft": f"3px solid {_cell_color(str(tokens['primary']))}",
             "marginBottom": f"{tokens['paragraph_spacing']}px",
         }
-    return {
+        if align:
+            style["textAlign"] = align
+        return style
+    style = {
         "fontSize": _cell_font_size(f"{tokens['body_size']}px"),
         "lineHeight": str(tokens["body_line_height"]),
         "letterSpacing": f"{tokens['body_letter_spacing']}px",
         "color": _cell_color(str(tokens["body_color"])),
         "marginBottom": f"{tokens['paragraph_spacing']}px",
     }
+    if align:
+        style["textAlign"] = align
+    return style
 
 
 def _compose_segment_html(block: dict[str, Any], theme: Any) -> str:
     tokens = _compose_theme_tokens(theme)
     kind = block["type"]
     content = escape(str(block.get("text") or "")).replace("\n", "<br>")
+    align = str(block.get("align") or "").strip().lower()
     if kind == "heading":
         level = int(block.get("level") or 1)
         size = tokens["title_size"] + (4 if level == 1 else 0)
@@ -2514,9 +2529,10 @@ def _compose_segment_html(block: dict[str, Any], theme: Any) -> str:
             f'font-size:{size}px;font-weight:{tokens["title_weight"]};'
             f'line-height:{tokens["title_line_height"]};'
             f'letter-spacing:{tokens["title_spacing"]}px;{divider_css}'
-            f'text-align:{tokens["title_align"]};color:{tokens["text"]};">{content}</p>'
+            f'text-align:{align or tokens["title_align"]};color:{tokens["text"]};">{content}</p>'
         )
     if kind == "quote":
+        align_css = f"text-align:{align};" if align else ""
         return (
             f'<p data-compose-type="quote" '
             f'style="margin:0 0 {tokens["paragraph_spacing"]}px;'
@@ -2524,14 +2540,15 @@ def _compose_segment_html(block: dict[str, Any], theme: Any) -> str:
             f'background:{tokens["surface"]};border-radius:6px;'
             f'font-family:{tokens["body_family"]};font-size:{tokens["body_size"]}px;'
             f'line-height:{tokens["body_line_height"]};letter-spacing:{tokens["body_letter_spacing"]}px;'
-            f'color:{tokens["text"]};">{content}</p>'
+            f'color:{tokens["text"]};{align_css}">{content}</p>'
         )
+    align_css = f"text-align:{align};" if align else ""
     return (
         f'<p data-compose-type="paragraph" '
         f'style="margin:0 0 {tokens["paragraph_spacing"]}px;'
         f'font-family:{tokens["body_family"]};font-size:{tokens["body_size"]}px;'
         f'line-height:{tokens["body_line_height"]};letter-spacing:{tokens["body_letter_spacing"]}px;'
-        f'color:{tokens["text"]};">{content}</p>'
+        f'color:{tokens["text"]};{align_css}">{content}</p>'
     )
 
 
@@ -3124,6 +3141,7 @@ class Bridge:
         params = params or {}
         if not self._editor_present(page):
             raise RuntimeError("当前不是图文编辑器，请先 open/new 绑定编辑目标。")
+        self._dismiss_template_modal(page)
         self._handle_restore_dialog(page)
         current = self._model_snapshot(page)
         opened = self._opened_article or {}
@@ -3172,9 +3190,14 @@ class Bridge:
         except Exception:
             pass
         model = self._model_snapshot(page)
+        model_cells = self._model_cells(page)
+        try:
+            semantic_signature = semantic_model_signature(model_cells)
+        except Exception:
+            semantic_signature = ""
         cell_digests: list[str] = []
         cell_empty: list[bool] = []
-        for item in self._model_cells(page):
+        for item in model_cells:
             value = item.get("model") if isinstance(item, dict) else None
             encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             cell_digests.append(hashlib.sha256(encoded.encode("utf-8")).hexdigest())
@@ -3182,6 +3205,7 @@ class Bridge:
         dom_text_hash = hashlib.sha256(self._read_editor(page)[1].encode("utf-8")).hexdigest()
         return {
             "modelHash": model["modelHash"],
+            "semanticSignature": semantic_signature,
             "domTextHash": dom_text_hash,
             "title": str(snapshot.get("title") or "").strip(),
             "charCount": int(snapshot.get("charCount") or 0),
@@ -3440,14 +3464,32 @@ class Bridge:
         if self._is_auth_page(page) or login_button_visible(page):
             raise RuntimeError("未登录，无法浏览模板/素材库。请先在可见窗口完成登录。")
 
-    def _open_template_browser(self, page) -> None:
+    def _activate_template_sidebar(self, page) -> None:
+        """切回「图文模板」面板，关闭可能残留的素材/模板弹窗。
+
+        素材库和模板库共用部分弹窗与分类 DOM；不显式切换面板时，
+        `_open_template_browser` 会把素材库弹窗误认为已打开的模板库，
+        component/template 操作随后找不到「标题」等模板分类，且弹窗会
+        遮挡保存按钮。
+        """
+        self._close_template_browser(page)
+        try:
+            clicked = self._click_visible_text(page, ["图文模板"], exact=True)
+        except Exception:
+            clicked = False
+        time.sleep(1.5 if clicked else 0.5)
+        # 若切换后仍有弹窗遮罩（旧对话框未关闭），再关闭一次。
         try:
             modal = page.locator(".tn-dialog-template-comps-browser")
             for index in range(min(modal.count(), 3)):
                 if modal.nth(index).is_visible():
-                    return
+                    self._close_template_browser(page)
+                    break
         except Exception:
             pass
+
+    def _open_template_browser(self, page) -> None:
+        self._activate_template_sidebar(page)
         if not self._click_visible_text(page, ["更多模板"], exact=True):
             raise RuntimeError("未找到「更多模板」入口，模板库可能未加载完成。")
         deadline = time.monotonic() + 15
@@ -3484,6 +3526,17 @@ class Bridge:
         except Exception:
             pass
         time.sleep(0.5)
+
+    def _dismiss_template_modal(self, page) -> None:
+        """只关闭可见的模板/素材选择弹窗，避免遮挡编辑器操作。"""
+        try:
+            modal = page.locator(".tn-dialog-template-comps-browser")
+            for index in range(min(modal.count(), 3)):
+                if modal.nth(index).is_visible():
+                    self._close_template_browser(page)
+                    return
+        except Exception:
+            pass
 
     def _click_card_by_selector(self, page, selector: str, index: int) -> bool:
         self._check_cancelled()
@@ -3597,6 +3650,59 @@ class Bridge:
         except Exception:
             pass
         return False
+
+    @staticmethod
+    def _template_category_tokens(category: str) -> tuple[set[str], bool]:
+        """Return title/tag tokens for a catalog category or group.
+
+        The Xiumi dialog allows either a category filter or a search query;
+        selecting a category clears the search box. For a combined query +
+        category request we therefore keep the search results and filter them
+        against the public catalog's own category/tag vocabulary.
+        """
+        raw_category = str(category or "").strip()
+        tokens: set[str] = set()
+        found = False
+        for file in (CATALOG_RUNTIME_FILE, CATALOG_BUNDLED_FILE):
+            catalog = _catalog_read(file)
+            if not isinstance(catalog, dict):
+                continue
+            groups = catalog.get("groups")
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                name = str(group.get("name") or "").strip()
+                categories = [
+                    str(item).strip()
+                    for item in (group.get("categories") or [])
+                    if str(item).strip()
+                ]
+                if category == name:
+                    tokens.update(item for item in categories if not item.startswith("全部"))
+                    found = True
+                if category in categories:
+                    found = True
+                    tokens.add(category)
+            break
+        if not tokens:
+            tokens.add(raw_category)
+        return tokens, found
+
+    def _card_in_template_category(self, card: dict[str, Any], category: str,
+                                   tokens: set[str]) -> bool:
+        if not tokens:
+            return True
+        haystack = " ".join(
+            str(value or "")
+            for value in (
+                card.get("title"),
+                card.get("preview"),
+                " ".join(card.get("tags") or []),
+            )
+        ).lower()
+        return any(token.lower() in haystack for token in tokens if token)
 
     def _open_asset_library(self, page) -> dict[str, Any]:
         self._close_template_browser(page)
@@ -3723,35 +3829,49 @@ class Bridge:
         """只读列出模板库；默认只返回免费模板，付费项只计数不返回。"""
         page = self._require_page()
         self._ensure_library_page(page)
-        self._open_template_browser(page)
-        category = str(params.get("category") or "").strip()
-        query = str(params.get("query") or params.get("search") or "").strip()
-        include_paid = params.get("includePaid") is True
-        if category and category not in ("全部", "all", "*"):
-            if not self._select_template_category(page, category):
-                categories = page.evaluate(
-                    """
-                    () => Array.from(document.querySelectorAll('.tn-tpl-tag-lv1-child'))
-                      .map(el => String(el.innerText || '').replace(/\\s+/g, ' ').trim())
-                      .filter(Boolean)
-                    """
-                )
-                raise RuntimeError(
-                    f"模板分类不存在：{category}；可用分类：{'、'.join(dict.fromkeys(categories))}"
-                )
-            time.sleep(3)
-        if query:
-            if not self._set_template_search(page, query):
-                raise RuntimeError("未找到模板搜索框，无法按关键词搜索。")
-        data = self._template_cards(page)
+        try:
+            self._open_template_browser(page)
+            category = str(params.get("category") or "").strip()
+            query = str(params.get("query") or params.get("search") or "").strip()
+            include_paid = params.get("includePaid") is True
+            has_category = bool(category and category not in ("全部", "all", "*"))
+            combined = bool(has_category and query)
+            # 秀米弹窗里「分类」和搜索框互斥：先选分类再输入关键词会把
+            # 分类清掉，反过来也会清掉搜索词。只选分类由 UI 过滤；组合
+            # 查询保留搜索结果并用目录词汇做本地过滤。
+            if has_category and not combined:
+                if not self._select_template_category(page, category):
+                    categories = page.evaluate(
+                        """
+                        () => Array.from(document.querySelectorAll('.tn-tpl-tag-lv1-child'))
+                          .map(el => String(el.innerText || '').replace(/\\s+/g, ' ').trim())
+                          .filter(Boolean)
+                        """
+                    )
+                    raise RuntimeError(
+                        f"模板分类不存在：{category}；可用分类：{'、'.join(dict.fromkeys(categories))}"
+                    )
+                time.sleep(3)
+            if query:
+                if not self._set_template_search(page, query):
+                    raise RuntimeError("未找到模板搜索框，无法按关键词搜索。")
+            data = self._template_cards(page)
+        finally:
+            # 只读列表不应留下遮挡编辑器的弹窗；否则随后保存/新建会被弹窗挡住。
+            self._close_template_browser(page)
         items: list[dict[str, Any]] = []
         skipped = 0
+        category_tokens: set[str] = set()
+        if combined:
+            category_tokens, _found = self._template_category_tokens(category)
         for card in data.get("cards", []):
             if not card.get("free") and not include_paid:
                 skipped += 1
                 continue
             haystack = f"{card.get('title', '')} {card.get('preview', '')} {' '.join(card.get('tags') or [])}".lower()
             if query and query.lower() not in haystack:
+                continue
+            if combined and not self._card_in_template_category(card, category, category_tokens):
                 continue
             item = dict(card)
             item["category"] = category or "全部"
@@ -3996,11 +4116,26 @@ class Bridge:
                         local_index = idx
                         break
             else:
-                for idx, cell in enumerate(cells):
-                    if idx not in used:
-                        target = cell
-                        local_index = idx
-                        break
+                # 不传 original 时不盲取第一个文字格：很多模板第一格是
+                # 编号徽章（如「1」），直接填长标题会被截断。保持文档顺序，
+                # 但跳过空格和纯数字格；有多个映射时依次取下一个。
+                candidates = [
+                    (idx, cell) for idx, cell in enumerate(cells) if idx not in used
+                ]
+                parsed = [
+                    (idx, cell, str(cell.get("plain") or "").strip())
+                    for idx, cell in candidates
+                ]
+                non_badge = [
+                    item for item in parsed if item[2] and not item[2].isdigit()
+                ]
+                non_empty = [item for item in parsed if item[2]]
+                if non_badge:
+                    local_index, target, _plain = non_badge[0]
+                elif non_empty:
+                    local_index, target, _plain = non_empty[0]
+                elif parsed:
+                    local_index, target, _plain = parsed[0]
             entry: dict[str, Any] = {
                 "cellIndex": local_index,
                 "original": original if original is not None else "",
@@ -6317,16 +6452,19 @@ class Bridge:
             if not leave.get("ok"):
                 leave["action"] = "open"
                 return leave
-        self._handle_restore_dialog(page)
+        restore_policy = "discard" if params.get("discard") is True else "block"
+        self._handle_restore_dialog(page, policy=restore_policy)
         self._goto(page, url, settle=6.0)
-        self._handle_restore_dialog(page)
+        self._handle_restore_dialog(page, policy=restore_policy)
         if self._is_auth_page(page) or login_button_visible(page):
             self._opened_article = None
             raise RuntimeError(
                 "未登录或登录已失效：打开图文时页面仍显示「登录」入口，无法读取。"
                 "请先在可见浏览器窗口完成登录。"
             )
-        if not self._wait_editor(page, timeout_ms=20000, dismiss_restore=True):
+        if not self._wait_editor(
+            page, timeout_ms=20000, dismiss_restore=True, restore_policy=restore_policy
+        ):
             self._opened_article = None
             raise RuntimeError("未检测到秀米图文编辑器，可能链接不是图文页或页面尚未加载完成。")
         self._raise_editor_load_error(page)
@@ -7089,8 +7227,12 @@ class Bridge:
                         styles = styles[1:]
                     if not segments:
                         raise RuntimeError("HTML 中只有标题段，没有可写入的正文段落")
-                    html_to_write = "\n".join(segments)
-                    self._write_html_body_once(page, html_to_write)
+                    # 每段写入独立原生 cell；不能把所有段落塞进末尾同一个
+                    # contenteditable，否则违反「一段一个 cell」且保存时容易
+                    # 被秀米规范化成空稿。样式在 cell 创建后统一写回模型。
+                    self._compose_native_text_cells(
+                        page, segments, plain_texts, styles
+                    )
                     model_updated = True
                 except Exception as exc:
                     raise RuntimeError(f"写入 HTML 正文失败：{exc}") from exc
@@ -7334,7 +7476,11 @@ class Bridge:
                 "请先在浏览器中手工点一下正文下方空白处确认编辑器可插入。"
             )
 
-        # 追加模式：组件 cell（标题、桂冠、横条等）已存在时必须排在它们之后。
+        # 记录写入前的 cell 路径，写完后据此找出新增的原生文本格。
+        before_cells = self._cells_state(page).get("cells") or []
+        before_paths = {
+            str(cell.get("path") or "") for cell in before_cells if cell.get("path")
+        }
         base = leaves().count()
         last_plain = ""
         if base > 0:
@@ -7343,154 +7489,110 @@ class Bridge:
             except Exception:
                 last_plain = ""
 
-        plain_mode = not any(isinstance(s, dict) and s for s in (styles or []))
-        if plain_mode:
-            # 每段独立一个新 cell（用户要求：一段文本一个单元格）。
-            # 这样插图时可以用「选中该段落 cell → 后插空行 → 在新空 cell 里插图」，
-            # 不会像「一个 cell 塞多段」那样被插图切开、后续锚点全部失效。
-            for index, text in enumerate(plain_texts):
-                self._check_cancelled()
-                if index == 0:
-                    if last_plain:
-                        create_cell_below(last_nonempty_index())
-                    else:
-                        try:
-                            placeholder = page.get_by_text("点击输入文字", exact=True).last
-                            if placeholder.is_visible():
-                                placeholder.click()
-                            else:
-                                raise RuntimeError("placeholder not visible")
-                        except Exception:
-                            blank_state = self._cells_state(page).get("cells") or []
-                            if blank_state:
-                                blank_cell = blank_state[-1]
-                                page.mouse.click(
-                                    blank_cell["x"] + blank_cell["w"] / 2,
-                                    blank_cell["y"] + blank_cell["h"] / 2,
-                                )
-                            else:
-                                leaves().nth(base - 1).click()
-                    page.wait_for_timeout(500)
-                else:
+        # 每段独立一个新 cell（用户要求：一段文本一个单元格）。这里使用
+        # 已验证的键盘输入路径创建原生 cell；样式和 HTML 统一在 cell 创建
+        # 完成后再写 Angular 模型。此前 styled 分支会复用末尾空格，组件
+        # 场景下容易把第一段重复写入，导致 compose 出现重复段和样式失败。
+        for index, text in enumerate(plain_texts):
+            self._check_cancelled()
+            if index == 0:
+                if last_plain:
                     create_cell_below(last_nonempty_index())
-                    page.wait_for_timeout(450)
-                self._check_cancelled()
-                page.keyboard.insert_text(text)
-                page.wait_for_timeout(450)
-            # 失焦后秀米才会把 contenteditable 的全部段落同步回 cell 模型。
-            try:
-                self._check_cancelled()
-                page.locator("input[placeholder='请输入图文的标题']").first.click()
-            except Exception:
-                self._check_cancelled()
-                page.keyboard.press("Escape")
-            page.wait_for_timeout(1200)
-            return len(self._cells_state(page).get("cells") or [])
-
-        def focus_blank_cell() -> bool:
-            """聚焦末尾的空 contenteditable；组件后它是新正文的入口。"""
-            current = leaves()
-            for idx in range(current.count() - 1, -1, -1):
-                cell = current.nth(idx)
-                try:
-                    if cell.inner_text().strip():
-                        continue
-                    box = cell.bounding_box()
-                    if not box:
-                        continue
-                    self._check_cancelled()
-                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-                    page.wait_for_timeout(300)
-                    return True
-                except Exception:
-                    continue
-            return False
-
-        if not last_plain:
-            if not focus_blank_cell():
-                create_cell_below(last_nonempty_index())
-                page.wait_for_timeout(400)
-            start_index = max(0, base - 1)
-        else:
-            start_index = base
-            # 组件插入后秀米通常会在末尾留一个「点击输入文字」空占位 cell。
-            # 直接复用它，否则「后插空行」会再建一个，导致第一段重复两次。
-            reused = False
-            current = leaves()
-            if current.count() > 0:
-                last = current.nth(current.count() - 1)
-                try:
-                    if not last.inner_text().strip():
-                        self._check_cancelled()
-                        last.click()
-                        page.wait_for_timeout(300)
-                        reused = True
-                except Exception:
-                    reused = False
-            if reused:
-                start_index = max(0, base - 1)
+                else:
+                    try:
+                        placeholder = page.get_by_text("点击输入文字", exact=True).last
+                        if placeholder.is_visible():
+                            placeholder.click()
+                        else:
+                            raise RuntimeError("placeholder not visible")
+                    except Exception:
+                        blank_state = self._cells_state(page).get("cells") or []
+                        if blank_state:
+                            blank_cell = blank_state[-1]
+                            page.mouse.click(
+                                blank_cell["x"] + blank_cell["w"] / 2,
+                                blank_cell["y"] + blank_cell["h"] / 2,
+                            )
+                        else:
+                            leaves().nth(max(0, base - 1)).click()
+                page.wait_for_timeout(500)
             else:
                 create_cell_below(last_nonempty_index())
-                page.wait_for_timeout(400)
-
-        self._check_cancelled()
-        page.keyboard.insert_text(plain_texts[0])
-        page.wait_for_timeout(800)
-        self._check_cancelled()
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(800)
-        for index in range(1, len(plain_texts)):
-            if not focus_blank_cell():
-                create_cell_below(last_nonempty_index())
-                page.wait_for_timeout(400)
+                page.wait_for_timeout(450)
             self._check_cancelled()
-            page.keyboard.insert_text(plain_texts[index])
-            page.wait_for_timeout(700)
+            page.keyboard.insert_text(text)
+            page.wait_for_timeout(450)
+
+        # 失焦后秀米才会把 contenteditable 的全部段落同步回 cell 模型。
+        try:
+            self._check_cancelled()
+            page.locator("input[placeholder='请输入图文的标题']").first.click()
+        except Exception:
             self._check_cancelled()
             page.keyboard.press("Escape")
-            page.wait_for_timeout(800)
+        page.wait_for_timeout(1200)
+
+        cells_after = self._cells_state(page).get("cells") or []
+        new_cells = [
+            cell
+            for cell in cells_after
+            if str(cell.get("path") or "") not in before_paths
+        ]
+        used: set[str] = set()
+        paths: list[str] = []
+        for plain in plain_texts:
+            target = str(plain or "").strip()
+            match = None
+            for pool in (new_cells, cells_after):
+                for cell in pool:
+                    path = str(cell.get("path") or "")
+                    if not path or path in used:
+                        continue
+                    if str(cell.get("plain") or "").strip() == target:
+                        match = cell
+                        break
+                if match is not None:
+                    break
+            if match is None:
+                paths.append("")
+                continue
+            used.add(str(match.get("path") or ""))
+            paths.append(str(match.get("path") or ""))
+
+        if any(not path for path in paths):
+            raise RuntimeError(
+                "原生文本 cell 数量不足：写入后未找到与每一段文本一一对应的"
+                "独立 cell，未继续套用样式。请 inspect 后重试。"
+            )
 
         style_list = styles if isinstance(styles, list) else []
-        cells_after = self._cells_state(page).get("cells") or []
-        body_cells = cells_after[start_index:]
-        used_paths: set[str] = set()
-        items = []
-        paths: list[str] = []
+        items: list[dict[str, Any]] = []
         for index, plain in enumerate(plain_texts):
             style = style_list[index] if index < len(style_list) else None
+            segment = segments[index] if index < len(segments) else (
+                "<p>" + escape(str(plain or "")).replace("\n", "<br>") + "</p>"
+            )
             items.append(
                 {
-                    "text": "<p>" + escape(str(plain or "")).replace("\n", "<br>") + "</p>",
+                    "text": segment,
                     "style": style if isinstance(style, dict) else {},
                 }
             )
-            match = None
-            for cell in reversed(body_cells):
-                path = str(cell.get("path") or "")
-                if path and path not in used_paths and str(cell.get("plain") or "").strip() == str(plain or "").strip():
-                    match = cell
-                    break
-            if match is not None:
-                used_paths.add(str(match.get("path") or ""))
-                paths.append(str(match.get("path") or ""))
-            else:
-                paths.append("")
         self._check_cancelled()
         applied = page.evaluate(
-            COMPOSE_SET_CELLS_JS, {"items": items, "paths": paths, "startIndex": start_index}
+            COMPOSE_SET_CELLS_JS, {"items": items, "paths": paths}
         )
         if not isinstance(applied, dict) or not applied.get("ok"):
             detail = applied.get("error") if isinstance(applied, dict) else "未知错误"
             raise RuntimeError(f"写入原生文本 cell 样式失败：{detail}")
         applied_indexes = [int(i) for i in (applied.get("applied") or [])]
-        if len(applied_indexes) < len(segments) or any(i < start_index for i in applied_indexes):
+        if len(applied_indexes) < len(plain_texts):
             raise RuntimeError(
-                f"原生文本 cell 数量不足或越界：期望从 {start_index} 起写入 "
-                f"{len(segments)} 段，实际应用 {applied_indexes}。"
+                f"原生文本 cell 数量不足：期望写入 {len(plain_texts)} 段，"
+                f"实际应用 {len(applied_indexes)} 段。"
             )
         page.wait_for_timeout(1200)
-        self._clean_empty_placeholder_cells(page)
-        return int(applied.get("cellCount") or (start_index + len(segments)))
+        return int(applied.get("cellCount") or len(cells_after))
 
     def _clean_empty_placeholder_cells(
         self, page, wait_ms: int = 0, include_all_empty: bool = False,
@@ -7710,13 +7812,14 @@ class Bridge:
                 for spec in image_specs:
                     self._check_cancelled()
                     uploaded = uploaded_by_file.get(str(spec.get("file") or ""), {})
+                    image_id = str(uploaded.get("id") or spec.get("assetId") or "")
                     anchor_text = ""
                     for block in blocks[: int(spec["blockIndex"])]:
                         if block["type"] in ("paragraph", "heading", "quote"):
                             anchor_text = block["text"]
                     result = self.image_insert(
                         {
-                            "imageId": str(uploaded.get("id") or ""),
+                            "imageId": image_id,
                             "afterText": anchor_text,
                             "confirm": True,
                         }
@@ -7725,7 +7828,7 @@ class Bridge:
                         image_ledger.append(
                             {
                                 **spec,
-                                "imageId": str(uploaded.get("id") or ""),
+                                "imageId": image_id,
                                 "url": uploaded.get("url") or "",
                                 "inserted": True,
                                 "error": "",
@@ -7735,7 +7838,7 @@ class Bridge:
                         image_ledger.append(
                             {
                                 **spec,
-                                "imageId": str(uploaded.get("id") or ""),
+                                "imageId": image_id,
                                 "url": uploaded.get("url") or "",
                                 "inserted": False,
                                 "error": result.get("message") or result.get("reason") or "图片未插入",
@@ -7970,6 +8073,8 @@ class Bridge:
                 "independentReadback": True, "url": url,
                 "expectedModelHash": str(before.get("modelHash") or ""),
                 "actualModelHash": actual.get("modelHash") or "",
+                "expectedSemanticSignature": str((before_guard or {}).get("semanticSignature") or ""),
+                "actualSemanticSignature": str((actual_guard or {}).get("semanticSignature") or ""),
                 "actualArticleId": actual.get("articleId") or "",
                 "expectedTitle": expected_title,
                 "actualTitle": actual.get("title") or "",
@@ -8763,7 +8868,8 @@ class Bridge:
     def dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._check_cancelled()
         target_mutations = {"article_write", "article_update", "article_save", "template_apply",
-                            "component_insert", "asset_insert", "image_insert", "image_manifest"}
+                            "component_insert", "asset_insert", "image_insert", "image_manifest",
+                            "delete_image_cells"}
         if method in target_mutations:
             self._assert_mutation_target(self._require_page(), params)
         handlers = {

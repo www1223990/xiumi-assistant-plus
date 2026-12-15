@@ -702,7 +702,7 @@ function renderSticker(style, palette) {
   return ''
 }
 
-function renderParagraph(textValue, index, style, palette) {
+function renderParagraph(textValue, index, style, palette, options = {}) {
   const content = escapeHtml(textValue)
   const number = String(index + 1).padStart(2, '0')
   let extra = ''
@@ -713,7 +713,11 @@ function renderParagraph(textValue, index, style, palette) {
   } else if (style.quote === 'indent') {
     extra = 'text-indent:2em;'
   }
-  const paragraphStyle = `margin:0 0 ${style.body.paragraphSpacing}px;font-size:${style.body.size}px;line-height:${style.body.lineHeight};color:${palette.text};${extra}`
+  const align = String(options?.align || '').trim().toLowerCase()
+  const alignCss = ['left', 'center', 'right', 'justify'].includes(align)
+    ? `text-align:${align};`
+    : ''
+  const paragraphStyle = `margin:0 0 ${style.body.paragraphSpacing}px;font-size:${style.body.size}px;line-height:${style.body.lineHeight};color:${palette.text};${extra}${alignCss}`
   if (style.numbering) {
     return `<div style="display:flex;gap:12px;align-items:flex-start;margin:0 0 ${style.body.paragraphSpacing}px;"><span style="flex:0 0 auto;display:inline-block;min-width:24px;font-family:${MONO};font-size:12px;color:${palette.primary};padding-top:3px;">${number}</span><p style="${paragraphStyle}margin:0;">${content}</p></div>`
   }
@@ -784,7 +788,18 @@ export function buildThemedHtml({ title, html, paragraphs, theme, includeTitle =
   let body = ''
   if (Array.isArray(paragraphs) && paragraphs.length) {
     body = paragraphs
-      .map((item, index) => renderParagraph(item, index, style, palette))
+      .map((item, index) => {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          return renderParagraph(
+            String(item.text ?? ''),
+            index,
+            style,
+            palette,
+            { align: item.align },
+          )
+        }
+        return renderParagraph(String(item ?? ''), index, style, palette)
+      })
       .join('')
   } else if (typeof html === 'string' && html.trim()) {
     body = `<div style="font-size:${style.body.size}px;line-height:${style.body.lineHeight};color:${palette.text};">${html}</div>`

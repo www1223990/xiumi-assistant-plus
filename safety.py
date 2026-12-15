@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from typing import Any
@@ -139,6 +140,13 @@ def content_equivalent(baseline: dict[str, Any], current: dict[str, Any]) -> boo
     current_hash = current.get("modelHash")
     if base_hash and current_hash and base_hash == current_hash:
         return True
+    base_semantic = baseline.get("semanticSignature")
+    current_semantic = current.get("semanticSignature")
+    if base_semantic and current_semantic:
+        # Both snapshots carry the semantic projection: its equality is the
+        # authoritative answer. The older cellDigest path tolerates trailing
+        # empty cells and must not mask a semantic change.
+        return base_semantic == current_semantic
     base_digests = baseline.get("cellDigests")
     current_digests = current.get("cellDigests")
     if not isinstance(base_digests, list) or not isinstance(current_digests, list):
@@ -153,6 +161,82 @@ def content_equivalent(baseline: dict[str, Any], current: dict[str, Any]) -> boo
     if any(not bool(flag) for flag in current_empty[len(base_digests):]):
         return False
     return current_digests[: len(base_digests)] == base_digests
+
+
+_SEMANTIC_STYLE_KEYS = {
+    "fontSize", "fontWeight", "fontStyle", "fontFamily", "color", "lineHeight",
+    "letterSpacing", "textAlign", "textIndent", "backgroundColor", "marginTop",
+    "marginRight", "marginBottom", "marginLeft", "paddingTop", "paddingRight",
+    "paddingBottom", "paddingLeft", "borderTop", "borderRight", "borderBottom",
+    "borderLeft", "verticalAlign", "width", "height",
+}
+
+
+def _semantic_text(value: Any) -> str:
+    """Normalize cell HTML to visible text only."""
+    text = re.sub(r"<[^>]+>", " ", str(value or ""))
+    text = html.unescape(text).replace("\u00a0", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _semantic_style(model: dict[str, Any]) -> dict[str, str]:
+    style = model.get("style") if isinstance(model.get("style"), dict) else {}
+    result: dict[str, str] = {}
+    for key in sorted(style):
+        if key not in _SEMANTIC_STYLE_KEYS:
+            continue
+        value = style[key]
+        if value is None or value == "":
+            continue
+        result[key] = re.sub(r"\s+", " ", str(value)).strip()
+    return result
+
+
+def _semantic_items_from_cells(cells: Any) -> list[dict[str, Any]]:
+    """Flatten leaf cells (text/image/shape) into a stable content sequence.
+
+    Xiumi adds/removes wrapper groups while saving components. Hashing the
+    whole wrapper tree makes a successful save look different; the leaf
+    sequence keeps text, styles, image sources and decoration order while
+    ignoring those structural wrappers.
+    """
+    items: list[dict[str, Any]] = []
+    if not isinstance(cells, list):
+        return items
+    for entry in cells:
+        model = entry.get("model") if isinstance(entry, dict) else None
+        if not isinstance(model, dict):
+            continue
+        kind = str(model.get("type") or "")
+        if kind == "text":
+            text = _semantic_text(model.get("text"))
+            if not text:
+                continue
+            items.append({
+                "type": "text",
+                "text": text,
+                "style": _semantic_style(model),
+            })
+        elif kind == "image":
+            src = str(model.get("src") or "").split("?", 1)[0]
+            items.append({"type": "image", "src": src})
+        elif kind == "shape":
+            items.append({"type": "shape", "style": _semantic_style(model)})
+        elif kind in ("svg", "video", "audio", "iframe"):
+            src = str(model.get("src") or "").split("?", 1)[0]
+            items.append({"type": kind, "src": src})
+    return items
+
+
+def semantic_model_signature(cells: Any) -> str:
+    items = _semantic_items_from_cells(cells)
+    encoded = json.dumps(
+        items,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def verify_readback(expected: dict[str, Any], actual: dict[str, Any], article_id: str) -> dict[str, Any]:

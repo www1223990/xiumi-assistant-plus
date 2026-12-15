@@ -39,6 +39,17 @@ const DEFAULTS = {
   loginTimeoutMs: 900000,
 }
 
+const TEXT_ALIGNS = new Set(['left', 'center', 'right', 'justify'])
+
+function normalizeTextAlign(value) {
+  const normalized = String(value ?? '').trim().toLowerCase()
+  if (!normalized) return ''
+  if (!TEXT_ALIGNS.has(normalized)) {
+    throw new Error('align 只能是 left、center、right 或 justify。')
+  }
+  return normalized
+}
+
 /** Optional portable interpreter fallbacks supplied by the runtime environment. */
 const FALLBACK_PYTHON_PATHS = [
   process.env.XIUMI_FALLBACK_PYTHON,
@@ -201,7 +212,7 @@ export class Bridge {
     entry.cleanup?.()
     if (entry.settled) return
     if (!message.ok) {
-      if (['article_write', 'article_update', 'article_save', 'template_apply', 'component_insert', 'asset_insert', 'image_insert', 'image_manifest'].includes(entry.method) || (entry.method === 'article_edit' && entry.params.action !== 'inspect') || (entry.method === 'compose' && !entry.params.dryRun)) this.needsReconcile = { reason: 'operationFailed', method: entry.method }
+      if (['article_write', 'article_update', 'article_save', 'template_apply', 'component_insert', 'asset_insert', 'image_insert', 'image_manifest'].includes(entry.method) || (entry.method === 'delete_image_cells' && entry.params.dryRun !== true) || (entry.method === 'article_edit' && entry.params.action !== 'inspect') || (entry.method === 'compose' && !entry.params.dryRun)) this.needsReconcile = { reason: 'operationFailed', method: entry.method }
       const error = new Error(String(message.error || '桥接调用失败'))
       if (message.screenshotPath) error.screenshotPath = message.screenshotPath
       entry.reject(error)
@@ -241,7 +252,7 @@ export class Bridge {
     const signal = this.activeOperation?.signal
     if (signal?.aborted) throw new Error('操作已取消，未发送桥接请求')
     const owner = this.activeOperation?.owner || 'shared'
-    const targetMethods = new Set(['article_write', 'article_update', 'article_save', 'article_edit', 'template_apply', 'component_insert', 'asset_insert', 'image_insert', 'image_manifest'])
+    const targetMethods = new Set(['article_write', 'article_update', 'article_save', 'article_edit', 'template_apply', 'component_insert', 'asset_insert', 'image_insert', 'image_manifest', 'delete_image_cells'])
     const savedTarget = this.targets.get(owner)
     const target = targetMethods.has(method) || (method === 'compose' && params.mode === 'layout-only')
       ? { ...savedTarget, ...this.activeOperation?.target } : undefined
@@ -1288,6 +1299,7 @@ function editTool(bridge) {
       'set_cell/clear_cell 按 cellIndex 改单格；append_cell 复用末尾空格追加。' +
       'html 里每个 <p> 必须自带内联 style 才有层次：小标题 18-20px、主色、加粗居中；' +
       '正文 15-16px、line-height 1.9、段距 14px。' +
+      '可用 align=left/center/right/justify 修改选中格的对齐（set_cell 时）。' +
       '所有编辑动作必须 confirm=true；必须先 inspect，文章变化后旧编号失效。save=true 会独立读回验收。' +
       '骨架与数值见 docs/TYPESETTING.md。',
     parameters: {
@@ -1314,6 +1326,11 @@ function editTool(bridge) {
         style: {
           type: 'object',
           description: '要合并进该 cell 的样式键值，例如 {"fontSize":"20px","color":"#C00000"}。',
+        },
+        align: {
+          type: 'string',
+          enum: ['left', 'center', 'right', 'justify'],
+          description: '可选：set_cell 时快捷设置 textAlign（与 style.textAlign 同时给出时以 align 为准）。',
         },
         save: {
           type: 'boolean',
@@ -1359,7 +1376,15 @@ function editTool(bridge) {
       if (args.text !== undefined) payload.text = args.text
       if (args.cellIndex !== undefined) payload.cellIndex = args.cellIndex
       if (args.cellIndexes !== undefined) payload.cellIndexes = args.cellIndexes
-      if (args.style !== undefined) payload.style = args.style
+      const align = normalizeTextAlign(args.align)
+      if (align) {
+        payload.style = {
+          ...(args.style && typeof args.style === 'object' ? args.style : {}),
+          textAlign: align,
+        }
+      } else if (args.style !== undefined) {
+        payload.style = args.style
+      }
       payload.confirm = args.confirm === true
       if (args.save === true) {
         if (args.confirm !== true) {
@@ -1388,12 +1413,15 @@ function deleteCellsTool(bridge) {
       '用于清理反复插图后残留在文末的多余占位图，或删掉整篇里的所有图片重新插入。' +
       '走 Angular 模型：从父级 items 里摘除该 image cell。' +
       'dryRun=true 只统计不删除；limit 控制最多删几张（默认 200）。' +
+      '实际删除必须显式传 confirm=true；该操作会删除正文中的所有图片 cell，' +
+      '包括组件内可定位到的图片，执行前先用 dryRun 和 xiumi_edit inspect 核对范围。' +
       '删除后记得 xiumi_articles action=save 保存。',
     parameters: {
       type: 'object',
       properties: {
         limit: { type: 'integer', description: '最多删几张，默认 200。' },
         dryRun: { type: 'boolean', description: '只统计不删除。' },
+        confirm: { type: 'boolean', description: '实际删除必须为 true；dryRun=true 时不需要。' },
       },
       additionalProperties: false,
     },
@@ -1417,6 +1445,9 @@ function deleteCellsTool(bridge) {
       render: (_args, value) => text(value),
     },
     async execute(args) {
+      if (args?.dryRun !== true && args?.confirm !== true) {
+        throw new Error('删除图片 cell 需要 confirm=true；请先 dryRun=true 统计并核对范围。')
+      }
       const payload = {}
       if (args.limit !== undefined) payload.limit = args.limit
       if (args.dryRun === true) payload.dryRun = true
@@ -1439,6 +1470,7 @@ function writeTool(bridge) {
     description:
       '把标题与正文写入当前“新建”的秀米图文（必须先调用 xiumi_articles action=new）。' +
       '写入前应向用户展示标题与正文结构并确认；html 与 paragraphs 二选一。' +
+      'paragraphs 每项可写纯文本，或 {text, align} 指定该段左/中/右/两端对齐；顶层 align 为默认对齐。' +
       'stylePreset/colorTheme 缺省时读取设置页保存的主题；值为 auto 时按标题与正文自动匹配，' +
       '并在返回的 resolvedStyle/resolvedTheme/resolveReason 中说明原因。' +
       'profileId 来自 xiumi_reference，优先级高于风格/配色，会按预览链接学到的标题/正文/颜色/分隔线规则渲染。' +
@@ -1453,8 +1485,26 @@ function writeTool(bridge) {
         html: { type: 'string', description: '正文 HTML；与 paragraphs 二选一。' },
         paragraphs: {
           type: 'array',
-          items: { type: 'string' },
-          description: '正文纯文本段落数组；与 html 二选一，逐段键入。',
+          description: '正文段落数组；每项是纯文本，或 {text, align}（align=left/center/right/justify）。与 html 二选一，逐段写入独立 cell。',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  text: { type: 'string' },
+                  align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
+                },
+                required: ['text'],
+                additionalProperties: false,
+              },
+            ],
+          },
+        },
+        align: {
+          type: 'string',
+          enum: ['left', 'center', 'right', 'justify'],
+          description: '可选：所有正文段落的默认对齐；paragraphs 中的 {text, align} 可逐段覆盖。',
         },
         save: {
           type: 'boolean',
@@ -1567,8 +1617,17 @@ function writeTool(bridge) {
       }
       const title = typeof args?.title === 'string' ? args.title : ''
       const html = typeof args?.html === 'string' ? args.html : undefined
+      const defaultAlign = normalizeTextAlign(args?.align)
       const paragraphs = Array.isArray(args?.paragraphs)
-        ? args.paragraphs.map((item) => String(item))
+        ? args.paragraphs.map((item) => {
+            if (item && typeof item === 'object' && !Array.isArray(item)) {
+              const text = String(item.text ?? item.content ?? '')
+              const align = normalizeTextAlign(item.align) || defaultAlign
+              return align ? { text, align } : text
+            }
+            const text = String(item ?? '')
+            return defaultAlign ? { text, align: defaultAlign } : text
+          })
         : undefined
       const configured = readConfig()
       const requestedStyle =
@@ -1581,7 +1640,9 @@ function writeTool(bridge) {
           : configured.colorTheme
       const contentText = [
         title,
-        ...(paragraphs ?? []),
+        ...(paragraphs ?? []).map((item) =>
+          item && typeof item === 'object' ? String(item.text ?? '') : String(item ?? ''),
+        ),
         htmlToText(html ?? ''),
       ]
         .filter(Boolean)
@@ -1863,6 +1924,7 @@ function composeTool(bridge) {
     description:
       '双模式图文生成：mode=create 从零创作；mode=layout-only 只给已有稿件排版，' +
       '并在写入前对每段文本做零改动保真校验（失败则拒绝写入）。blocks 按顺序定义 heading/paragraph/quote/image；' +
+      '文本 block 可用 align=left/center/right/justify 指定该模块对齐。' +
       '每个文本块会生成独立的秀米 cell，图片按块顺序插入所在文本 cell 之后。' +
       '先展示标题与 blocks 并让用户确认；dryRun=true 只预检不写入；' +
       '真正写入必须 confirm=true。create 模式 save 默认 true：写完立即保存并重读标题/字数做保存后校验；' +
@@ -1882,6 +1944,11 @@ function composeTool(bridge) {
               type: { type: 'string', enum: ['heading', 'paragraph', 'quote', 'image'] },
               text: { type: 'string', description: '文本块内容（image 不用）。' },
               level: { type: 'integer', enum: [1, 2], description: 'heading 级别。' },
+              align: {
+                type: 'string',
+                enum: ['left', 'center', 'right', 'justify'],
+                description: '可选：该文本块的对齐方式（heading/paragraph/quote 生效）。',
+              },
               file: { type: 'string', description: 'image 的本地图片路径（需先上传）。' },
               assetId: { type: 'string', description: 'image 的已上传图库图片 ID。' },
             },
@@ -2438,6 +2505,7 @@ function componentTool(bridge) {
       '插入秀米模板库里的免费组件并替换占位文字，用于喜报/标题/分割线等真实模板装饰。' +
       '用 templateId，或 query + index 定位组件；components 可一次按顺序插入多个。' +
       'setText 可直接改新组件的占位文字（original 可写「点击输入文字」「年度最佳小编奖」等，匹配为包含关系），' +
+      '不传 original 时按文档顺序跳过空格和纯数字徽章，填第一个可填文字格；多个映射依次取下一个。' +
       '只写 Angular 模型 cell.text，不重建 cell、不改 style；不保存、不发布。' +
       '插入前应把组件标题和要替换的文字展示给用户确认，插入后让用户在可见窗口预览。',
     parameters: {
@@ -2484,7 +2552,7 @@ function componentTool(bridge) {
             required: ['text'],
             additionalProperties: false,
           },
-          description: '替换占位文字的映射；不传 original 时按顺序填新增文字 cell。',
+          description: '替换占位文字的映射；不传 original 时按文档顺序跳过空/纯数字格，依次填新增文字 cell。',
         },
       },
       additionalProperties: false,
@@ -2738,7 +2806,7 @@ const PRODUCE_ARTICLE_ACTIONS = new Set(['new', 'save', 'update'])
 /** Serialize complete tool operations; include cancellation and the caller's bound target. */
 export function guardedTool(tool, bridge, library, gate) {
   const execute = tool.execute
-  if (tool.parameters?.properties && ['xiumi_edit', 'xiumi_write', 'xiumi_compose', 'xiumi_articles', 'xiumi_component', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest'].includes(tool.name)) {
+  if (tool.parameters?.properties && ['xiumi_edit', 'xiumi_write', 'xiumi_compose', 'xiumi_articles', 'xiumi_component', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest', 'xiumi_delete_cells'].includes(tool.name)) {
     tool.parameters.properties.expectedRevision = { type: 'string', description: '最近一次 inspect 返回的 revision；文章变化时拒绝旧计划。' }
     if (!tool.parameters.properties.articleId) tool.parameters.properties.articleId = { type: 'string', description: '期望操作的文章 ID；须与绑定目标一致。' }
   }
@@ -2757,6 +2825,7 @@ export function guardedTool(tool, bridge, library, gate) {
   tool.execute = (args, exec) => {
     const producesContent = PRODUCE_TOOLS.has(tool.name)
       || (tool.name === 'xiumi_articles' && PRODUCE_ARTICLE_ACTIONS.has(args?.action))
+      || (tool.name === 'xiumi_delete_cells' && args?.dryRun !== true)
     if (producesContent && gate) {
       const at = Number(gate.at) || 0
       if (!at) {
@@ -2768,7 +2837,9 @@ export function guardedTool(tool, bridge, library, gate) {
     }
     const candidate = exec?.agent?.id ?? exec?.agent?.session?.id
     const owner = typeof candidate === 'string' ? candidate : 'shared'
-    const boundWrite = ['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest'].includes(tool.name) || (tool.name === 'xiumi_articles' && ['open', 'new', 'save', 'update'].includes(args?.action))
+    const boundWrite = ['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest'].includes(tool.name)
+      || (tool.name === 'xiumi_articles' && ['open', 'new', 'save', 'update'].includes(args?.action))
+      || (tool.name === 'xiumi_delete_cells' && args?.dryRun !== true)
     if (owner === 'shared' && boundWrite) throw new Error('缺少 DSH 对话身份，拒绝共享目标写入；请从正常 Agent 工具调用。')
     const target = {}
     if (args?.articleId) target.articleId = String(args.articleId)
