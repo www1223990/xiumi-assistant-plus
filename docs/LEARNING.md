@@ -1,6 +1,6 @@
 # 图文制作学习库
 
-学习库把已观察的外部排版方法转成Agent可执行的制作步骤，保留适用条件、事实、推断和验证限制，不收录文章内容。当前源码有18个工具；用户入口为 `xiumi_guide`，实际制作规范见 [PRODUCTION_GUIDE.md](PRODUCTION_GUIDE.md)。更新bundle或 Python bridge 后必须重新加载插件。Plus 分支已做过 DSH 真实保存/读回回归；学习库测试本身仍不能替代宿主保存和发布端兼容性验证。
+学习库把已观察的外部排版方法转成Agent可执行的制作步骤，保留适用条件、事实、推断和验证限制，不收录文章内容。当前源码有19个工具；用户入口为 `xiumi_guide`，实际制作规范见 [PRODUCTION_GUIDE.md](PRODUCTION_GUIDE.md)。更新bundle或 Python bridge 后必须重新加载插件。Plus 分支已做过 DSH 真实保存/读回回归；学习库测试本身仍不能替代宿主保存和发布端兼容性验证。
 
 ## 工具入口
 

@@ -1245,7 +1245,11 @@ function reviewTool(bridge) {
               averageBodyChars: { type: 'number' },
               marginSpread: { type: 'number' },
               decorationSegments: { type: 'integer' },
+              effectiveDecorationSegments: { type: 'integer' },
+              componentDecorationRoles: { type: 'array', items: { type: 'string' } },
               centeredSegments: { type: 'integer' },
+              componentHistory: { type: 'array' },
+              componentKinds: { type: 'object', additionalProperties: true },
               paragraphs: { type: 'array', items: { type: 'string' } },
             },
             required: [
@@ -2287,6 +2291,7 @@ function imageInsertTool(bridge) {
     description:
       '把「我的图库」里的一张图片插入当前图文。用 imageId（xiumi_upload 返回）、path 文件名或 index 指定图片；' +
       '用 afterText 指定插入到哪段文字之后（按文案顺序配图），或用 position=top/end/整数指定文本单元格。' +
+      '传 slotPath（来自 xiumi_component 的 imageSlots.path）时，不插入新图片，而是替换指定组件内部的图片槽。' +
       '插入会修改当前图文，必须显式传 confirm=true；不会保存或发布。' +
       '插入前应先展示图片与目标段落让用户确认，插入后只返回编辑器状态，需用户在可见窗口预览。',
     parameters: {
@@ -2302,6 +2307,7 @@ function imageInsertTool(bridge) {
           description: 'top/end，或文本单元格序号；与 anchorText 二选一。',
         },
         album: { type: 'string', description: '可选图库相册名。' },
+        slotPath: { type: 'string', description: '替换组件内图片槽时使用：xiumi_component 返回的 imageSlots.path；此时忽略 anchorText/position。' },
         confirm: { type: 'boolean', description: '必须为 true，确认修改当前图文。' },
       },
       additionalProperties: false,
@@ -2311,6 +2317,7 @@ function imageInsertTool(bridge) {
         type: 'object',
         properties: {
           inserted: { type: 'boolean' },
+          replaced: { type: 'boolean' },
           reason: { type: 'string' },
           image: { type: 'object' },
           target: { type: 'object' },
@@ -2333,6 +2340,7 @@ function imageInsertTool(bridge) {
           afterText: args?.anchorText,
           position: args?.position,
           album: args?.album,
+          slotPath: args?.slotPath,
           confirm: args?.confirm === true,
         },
         180000,
@@ -2431,6 +2439,9 @@ function templateTool(bridge) {
     description:
       '秀米模板库（只处理免费模板）。action=list 打开模板库并列出免费模板，' +
       'action=search 按关键词过滤，action=apply 把指定免费模板套用到当前图文。' +
+      '艺术标题检索：query 传「艺术字」「艺术标题」「美术字」「装饰标题」会自动展开为文字纹理/文字阴影/渐变标题/动态标题/图片标题等真实标签并合并去重；' +
+      'pages 控制每个关键词读取 1–10 页（默认 1），结果用 templateId 最稳妥。' +
+      'list/search 传 preview=true 会在模板库打开时返回一张页面截图，方便按审美挑选。' +
       'VIP/付费模板会被跳过并在结果里返回数量与原因；不会主动保存或发布。' +
       '套用前应先展示模板标题/缩略图并让用户确认；套用后只返回编辑器状态，需用户在可见窗口预览。',
     parameters: {
@@ -2438,10 +2449,12 @@ function templateTool(bridge) {
       properties: {
         action: { type: 'string', enum: ['list', 'search', 'apply'] },
         category: { type: 'string', description: '可选分类，如「标题」「卡片」「图片」；缺省为全部。' },
-        query: { type: 'string', description: 'search 的关键词；list 时可选。' },
+        query: { type: 'string', description: 'search 的关键词；list 时可选。支持艺术字/艺术标题/美术字/装饰标题等别名，自动展开合并。' },
+        pages: { type: 'integer', description: 'list/search 每个关键词读取的页数（1–10，默认 1）；多页结果按 templateId 去重。' },
         templateId: { type: 'string', description: 'apply 时指定模板 ID（优先于 title/index）。' },
         title: { type: 'string', description: 'apply 时用模板标题关键词定位。' },
         index: { type: 'integer', description: 'apply 时用 list 返回的 index 定位。' },
+        preview: { type: 'boolean', description: 'list/search 时返回模板库当前页截图路径，供视觉挑选。' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -2454,6 +2467,8 @@ function templateTool(bridge) {
           title: { type: 'string' },
           category: { type: 'string' },
           query: { type: 'string' },
+          expandedQueries: { type: 'array', items: { type: 'string' } },
+          pagesFetched: { type: 'integer' },
           items: { type: 'array' },
           total: { type: 'integer' },
           skippedPaid: { type: 'integer' },
@@ -2461,6 +2476,7 @@ function templateTool(bridge) {
           applied: { type: 'boolean' },
           template: { type: 'object' },
           editor: { type: 'object' },
+          screenshotPath: { type: 'string' },
           message: { type: 'string' },
         },
         required: ['message'],
@@ -2475,7 +2491,7 @@ function templateTool(bridge) {
         if (action === 'search' && !query) throw new Error('xiumi_template search 需要 query。')
         return bridge.request(
           'template_list',
-          { category: args?.category, query },
+          { category: args?.category, query, pages: args?.pages, preview: args?.preview === true },
           120000,
         )
       }
@@ -2504,8 +2520,14 @@ function componentTool(bridge) {
     description:
       '插入秀米模板库里的免费组件并替换占位文字，用于喜报/标题/分割线等真实模板装饰。' +
       '用 templateId，或 query + index 定位组件；components 可一次按顺序插入多个。' +
+      '要搬已写好的裸段落/图片进卡片，先用本工具插入带内容槽的卡片，再用 xiumi_wrap；艺术字/艺术标题等别名由 xiumi_template 展开，插组件请传搜索到的 templateId。' +
       'setText 可直接改新组件的占位文字（original 可写「点击输入文字」「年度最佳小编奖」等，匹配为包含关系），' +
       '不传 original 时按文档顺序跳过空格和纯数字徽章，填第一个可填文字格；多个映射依次取下一个。' +
+      'afterText / position 可把组件精确插在指定段落或文本 cell 之后；不传则跟随当前光标。' +
+      '批量 components 若带锚点，每个组件的锚点必须不同（相同锚点请分开调用）。' +
+      '返回的 slots 会列出新组件里所有可填文字格的索引、原文和填充状态。' +
+      'imageSlots 会列出新组件内的图片槽（slotIndex/path/src/尺寸），setImages 可用图库 imageId 或 url 替换它们；' +
+      'setText 的 paragraphs 可向同一个模板文字槽写入多个 <p>，适合把整段文章内容放进内容卡。' +
       '只写 Angular 模型 cell.text，不重建 cell、不改 style；不保存、不发布。' +
       '插入前应把组件标题和要替换的文字展示给用户确认，插入后让用户在可见窗口预览。',
     parameters: {
@@ -2514,6 +2536,8 @@ function componentTool(bridge) {
         templateId: { type: 'string', description: '免费组件模板 ID，如 85580。' },
         query: { type: 'string', description: '按关键词搜索模板，与 index 配合。' },
         index: { type: 'integer', description: 'query 搜索结果中的序号（从 0 开始）。' },
+        afterText: { type: 'string', description: '插入到包含这段文字的段落之后；示例："操场边的香樟树……"。不传则跟随当前光标。' },
+        position: { type: 'string', description: '插入锚点：end 或文本 cell 序号（组件插在该格之后）；与 afterText 二选一，不传则当前光标。' },
         components: {
           type: 'array',
           items: {
@@ -2522,6 +2546,8 @@ function componentTool(bridge) {
               templateId: { type: 'string' },
               query: { type: 'string' },
               index: { type: 'integer' },
+              afterText: { type: 'string', description: '该组件插入到包含这段文字的段落之后。' },
+              position: { type: 'string', description: '该组件的插入锚点：end 或文本 cell 序号（插在该格之后）。' },
               setText: {
                 type: 'array',
                 items: {
@@ -2529,16 +2555,30 @@ function componentTool(bridge) {
                   properties: {
                     original: { type: 'string' },
                     text: { type: 'string' },
+                    paragraphs: { type: 'array', items: { type: 'string' }, description: '写入同一个文字槽的多个段落（与 text 二选一）。' },
                     cellIndex: { type: 'integer' },
                   },
-                  required: ['text'],
+                  additionalProperties: false,
+                },
+              },
+              setImages: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    slotIndex: { type: 'integer', description: 'imageSlots 的 slotIndex（不传时默认按映射顺序）。' },
+                    path: { type: 'string', description: '也可直接指定 imageSlots.path。' },
+                    originalSrc: { type: 'string', description: '也可按原图片 src 子串匹配槽位。' },
+                    imageId: { type: 'string', description: '我的图库图片 ID（xiumi_upload 返回）。' },
+                    url: { type: 'string', description: '直接使用图片 URL（可由 xiumi_upload 返回）。' },
+                  },
                   additionalProperties: false,
                 },
               },
             },
             additionalProperties: false,
           },
-          description: '按顺序插入的多个组件；每项可带自己的 setText。',
+          description: '按顺序插入的多个组件；每项可带自己的 setText / setImages。',
         },
         setText: {
           type: 'array',
@@ -2547,12 +2587,27 @@ function componentTool(bridge) {
             properties: {
               original: { type: 'string' },
               text: { type: 'string' },
+              paragraphs: { type: 'array', items: { type: 'string' }, description: '写入同一个文字槽的多个段落（与 text 二选一）。' },
               cellIndex: { type: 'integer' },
             },
-            required: ['text'],
             additionalProperties: false,
           },
           description: '替换占位文字的映射；不传 original 时按文档顺序跳过空/纯数字格，依次填新增文字 cell。',
+        },
+        setImages: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              slotIndex: { type: 'integer', description: 'imageSlots 的 slotIndex（不传时默认按映射顺序）。' },
+              path: { type: 'string', description: '也可直接指定 imageSlots.path。' },
+              originalSrc: { type: 'string', description: '也可按原图片 src 子串匹配槽位。' },
+              imageId: { type: 'string', description: '我的图库图片 ID（xiumi_upload 返回）。' },
+              url: { type: 'string', description: '直接使用图片 URL（可由 xiumi_upload 返回）。' },
+            },
+            additionalProperties: false,
+          },
+          description: '替换新组件内部图片槽的映射；只支持组件自带图片槽，不新增顶层图片。',
         },
       },
       additionalProperties: false,
@@ -2570,6 +2625,9 @@ function componentTool(bridge) {
           componentCellCountBefore: { type: 'integer' },
           componentCellCountAfter: { type: 'integer' },
           components: { type: 'array' },
+          slots: { type: 'array' },
+          imageSlots: { type: 'array' },
+          imagesSet: { type: 'array' },
           screenshotPath: { type: 'string' },
           message: { type: 'string' },
         },
@@ -2579,9 +2637,16 @@ function componentTool(bridge) {
       render: (_args, value) => text(value),
     },
     async execute(args) {
+      const anchor = {}
+      if (typeof args?.afterText === 'string' && args.afterText.trim()) anchor.afterText = args.afterText
+      if (args?.position !== undefined && args.position !== null && String(args.position).trim()) anchor.position = args.position
       if (args?.components && Array.isArray(args.components)) {
         if (!args.components.length) throw new Error('xiumi_component 的 components 不能为空。')
-        return bridge.request('component_insert', { components: args.components }, 300000)
+        return bridge.request(
+          'component_insert',
+          { components: args.components, setText: args.setText, setImages: args.setImages, ...anchor },
+          300000,
+        )
       }
       if (!args?.templateId && !args?.query) {
         throw new Error('xiumi_component 需要 templateId，或 query + index。')
@@ -2593,8 +2658,68 @@ function componentTool(bridge) {
           query: args.query,
           index: args.index,
           setText: args.setText,
+          setImages: args.setImages,
+          ...anchor,
         },
         300000,
+      )
+    },
+  }
+}
+
+function wrapTool(bridge) {
+  return {
+    name: 'xiumi_wrap',
+    description:
+      '把已经写好的顶层正文段落和图片，整体搬进一个已有的模板内容槽。' +
+      '先 xiumi_component 插入带内容槽的组件（建议插在来源范围最后一项之后），把返回的 slots.path（正文内容槽）作为 slotPath；' +
+      'fromText / toText 定位顶层正文范围（都必须是唯一的顶层文本锚点；toText 省略时等同 fromText）。' +
+      '会把槽内占位项替换为来源项、保留来源的独立 cell 与样式，并把组件移动到原内容所在位置。' +
+      '来源范围只能包含顶层文本/图片项，不能包含其它组件；要求 confirm=true；不保存、不发布。',
+    parameters: {
+      type: 'object',
+      properties: {
+        slotPath: { type: 'string', description: '内容槽路径，来自 xiumi_component 返回的 slots[].path（务必选正文内容槽，不要选标题/徽章槽）。' },
+        fromText: { type: 'string', description: '来源范围第一段的唯一文本锚点（匹配顶层正文段落）。' },
+        toText: { type: 'string', description: '来源范围最后一段的唯一文本锚点；省略时只移动 fromText 对应的一段。' },
+        confirm: { type: 'boolean', description: '必须为 true 才会移动正文结构。' },
+      },
+      required: ['slotPath', 'fromText', 'confirm'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          wrapped: { type: 'boolean' },
+          sourceCount: { type: 'integer' },
+          sourceKinds: { type: 'array', items: { type: 'string' } },
+          cardTopIndex: { type: 'integer' },
+          slotPath: { type: 'string' },
+          fromText: { type: 'string' },
+          toText: { type: 'string' },
+          replacedTargetItem: { type: 'boolean' },
+          targetSlotPath: { type: 'string' },
+          editor: { type: 'object' },
+          screenshotPath: { type: 'string' },
+          message: { type: 'string' },
+        },
+        required: ['message'],
+        additionalProperties: false,
+      },
+      render: (_args, value) => text(value),
+    },
+    async execute(args) {
+      return bridge.request(
+        'wrap_content',
+        {
+          slotPath: args?.slotPath,
+          fromText: args?.fromText,
+          toText: args?.toText,
+          confirm: args?.confirm === true,
+        },
+        120000,
       )
     },
   }
@@ -2606,6 +2731,7 @@ function assetTool(bridge) {
     description:
       '秀米素材库（只处理免费素材）。action=categories 列出素材分类；' +
       'action=list 列出某分类下的免费素材；action=insert 把指定免费素材插入当前光标位置。' +
+      'insert 可用 afterText / position 把素材放到指定段落之后。' +
       'VIP/付费素材会跳过并计数；不会主动保存或发布。' +
       '插入前应展示素材分类/缩略图并让用户确认；插入后只返回编辑器状态，需用户在可见窗口预览。',
     parameters: {
@@ -2615,6 +2741,8 @@ function assetTool(bridge) {
         category: { type: 'string', description: '素材分类，如「形状」「插画」「图标」。' },
         subcategory: { type: 'string', description: '可选的二级分类，如「基本形状」。' },
         index: { type: 'integer', description: 'insert 时用 list 返回的 index 定位，默认 0。' },
+        afterText: { type: 'string', description: 'insert：插入到包含这段文字的段落之后。' },
+        position: { type: 'string', description: 'insert：插入锚点，end 或文本 cell 序号（素材插在该格之后）。' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -2633,6 +2761,7 @@ function assetTool(bridge) {
           skippedReasons: { type: 'array' },
           inserted: { type: 'boolean' },
           asset: { type: 'object' },
+          target: { type: 'object' },
           editor: { type: 'object' },
           message: { type: 'string' },
         },
@@ -2660,6 +2789,8 @@ function assetTool(bridge) {
             category: args?.category,
             subcategory: args?.subcategory,
             index: args?.index === undefined ? 0 : args.index,
+            afterText: args?.afterText,
+            position: args?.position,
           },
           120000,
         )
@@ -2741,7 +2872,33 @@ export const HARD_RULES_SUMMARY = [
   'R15 一个任务只开一次浏览器；合并测试；必要验证不许省。',
   'R16 不做冗余功能。',
   'R17 不经用户明确同意不碰 GitHub（不建仓库/不加 remote/不 push/不改设置）。',
+  'R18 标题和各种小标题尽量使用秀米模板库里的艺术字/文字纹理/渐变/图文标题组件；正文尽量放进卡片等模板组件，不只堆裸段落（审美偏好，记录并要求遵守，不新增自动校验；参考见 docs/HARD_RULES.md）。',
 ]
+
+/**
+ * 默认审美指南：用户偏好用多种不同模板组件把推文做得美观丰富。
+ * 这是推荐策略，不替代 HARD_RULES 的硬性约束。
+ */
+export const AESTHETIC_GUIDANCE = {
+  preference: 'rich-varied',
+  summary:
+    '默认审美偏好：使用多种不同类别的模板组件，让推文美观、有层次、有节奏；' +
+    '但先统一主题色和版式规则，不为变化而堆砌。',
+  componentRecipe: [
+    '先定 1 个主题色 + 1 个辅助色/中性色；模板搜索用“主题词 + 类型词”，如“绿色 标题”“绿色 卡片”“绿色 分割线”。艺术标题可直接搜“艺术字/艺术标题/美术字”，会自动展开为文字纹理、文字阴影、渐变标题、动态标题、图片标题；多翻几页用 pages 参数。',
+    '一篇推文优先用 3–5 类不同组件：主标题/章节标题、分割线、卡片或引用、图片布局/素材；同类模板尽量不超过 2 次，避免连续重复同一类型。',
+    '用 xiumi_template 的 preview=true 页面上看实际缩略图与预览文字，比较后选组件；VIP/付费跳过。',
+    '用 xiumi_component 的 afterText 把组件精确插到指定段落之后，形成“标题→正文→卡片/引用→分割线→图片”的阅读节奏；插入后核对 slots 与 imageSlots，把占位文字补齐。内容卡正文可用 setText.paragraphs 写进同一个内容槽，图片用 setImages 或 xiumi_image_insert slotPath 换入；图片会沿用模板裁切/约束。已经写好的顶层段落/图片可用 xiumi_wrap（传该组件的正文槽 slotPath + fromText/toText）整体搬进卡片内容槽，保留独立 cell 与源样式，再把组件放回原内容位置。',
+    '标题/图注居中，正文左对齐或两端对齐，署名右对齐/居中；全篇字号尽量不超过 4 种、颜色不超过 4 种，留白和转场保持节奏。',
+    '保存前用可见窗口截图检查整体节奏；保存后用 xiumi_review 评估并人工/截图复核，评分只是辅助。',
+  ],
+  avoid: [
+    '连续堆叠多个同类型、同风格的标题或卡片。',
+    '为了“丰富”混用互不协调的主题色或字体。',
+    '只插入组件却留着模板占位文字或空图片槽。',
+    '未检查锚点和顺序就保存、发布。',
+  ],
+}
 
 export function guideTool(bridge, library, gate) {
   // 完整规范原文约 8KB，只在明确要 detail=full 时查询；默认给结构化规则 + 硬性要求摘要，避免每次调用都灌满上下文。
@@ -2751,7 +2908,8 @@ export function guideTool(bridge, library, gate) {
       hardRules: HARD_RULES_SUMMARY,
       hardRulesCount: HARD_RULES_SUMMARY.length,
       hardRulesDoc: 'docs/HARD_RULES.md',
-      hardRulesNotice: '以上 hardRules 是用户明确提出的硬性要求（R1–R17），创作前必须逐条遵守；违反任何一条都算交付不合格。',
+      hardRulesNotice: '以上 hardRules 是用户明确提出的硬性要求（R1–R18），创作前必须逐条遵守；违反任何一条都算交付不合格（R18 为审美偏好，不做自动校验）。',
+      aestheticGuidance: AESTHETIC_GUIDANCE,
     }
     if (args?.detail !== 'full') return base
     const full = { ...base }
@@ -2761,11 +2919,14 @@ export function guideTool(bridge, library, gate) {
     try {
       full.hardRulesFull = readFileSync(join(HERE, 'docs', 'HARD_RULES.md'), 'utf8')
     } catch { /* 缺文件时忽略 */ }
+    try {
+      full.aestheticPlaybook = readFileSync(join(HERE, 'docs', 'AESTHETIC_PLAYBOOK.md'), 'utf8')
+    } catch { /* 缺文件时忽略 */ }
     return full
   }
   return {
     name: 'xiumi_guide',
-    description: '【硬规定：每次创作或修改前必须先调用本工具 action=guide】返回内容里的 hardRules 是用户明确要求的硬性规则（R1–R17），创作时必须逐条遵守——尤其 R1 标题/章节/分割线只能用秀米模板库组件不许手打、R2 组件配色须与主题一致、R3 每段独立 cell、R4 图片按段落落位。同时给出选型、写作结构、图片编排、验收步骤；detail=full 额外附完整制作指南与 HARD_RULES.md 全文。未先 guide 时 xiumi_write/xiumi_compose/xiumi_edit/xiumi_component 与新建/保存会被直接拒绝。action=learn 学习用户给的外部推文并融入通用技巧，不保存原文/标题/图片素材；重复链接不增证据，自己作品不算新样例。status 查看积累；feedback 记录已实际验证的技巧效果；mark_own 标记旧作品避免自我强化。',
+    description: '【硬规定：每次创作或修改前必须先调用本工具 action=guide】返回内容里的 hardRules 是用户明确要求的硬性规则（R1–R18），创作时必须逐条遵守——尤其 R1 标题/章节/分割线只能用秀米模板库组件不许手打、R2 组件配色须与主题一致、R3 每段独立 cell、R4 图片按段落落位；R18 要求标题/小标题用艺术字或标题组件、正文尽量放进模板组件（审美偏好）。同时给出选型、写作结构、图片编排、审美组件配方（aestheticGuidance）与验收步骤；detail=full 额外附完整制作指南、审美手册与 HARD_RULES.md 全文。未先 guide 时 xiumi_write/xiumi_compose/xiumi_edit/xiumi_component 与新建/保存会被直接拒绝。action=learn 学习用户给的外部推文并融入通用技巧，不保存原文/标题/图片素材；重复链接不增证据，自己作品不算新样例。status 查看积累；feedback 记录已实际验证的技巧效果；mark_own 标记旧作品避免自我强化。',
     parameters: {
       type: 'object', properties: {
         action: { type: 'string', enum: ['guide', 'learn', 'status', 'feedback', 'mark_own'] },
@@ -2800,13 +2961,13 @@ export function guideTool(bridge, library, gate) {
 }
 
 /** 产出内容的工具：未读制作指南时一律拒绝。 */
-const PRODUCE_TOOLS = new Set(['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component'])
+const PRODUCE_TOOLS = new Set(['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component', 'xiumi_wrap'])
 const PRODUCE_ARTICLE_ACTIONS = new Set(['new', 'save', 'update'])
 
 /** Serialize complete tool operations; include cancellation and the caller's bound target. */
 export function guardedTool(tool, bridge, library, gate) {
   const execute = tool.execute
-  if (tool.parameters?.properties && ['xiumi_edit', 'xiumi_write', 'xiumi_compose', 'xiumi_articles', 'xiumi_component', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest', 'xiumi_delete_cells'].includes(tool.name)) {
+  if (tool.parameters?.properties && ['xiumi_edit', 'xiumi_write', 'xiumi_compose', 'xiumi_articles', 'xiumi_component', 'xiumi_wrap', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest', 'xiumi_delete_cells'].includes(tool.name)) {
     tool.parameters.properties.expectedRevision = { type: 'string', description: '最近一次 inspect 返回的 revision；文章变化时拒绝旧计划。' }
     if (!tool.parameters.properties.articleId) tool.parameters.properties.articleId = { type: 'string', description: '期望操作的文章 ID；须与绑定目标一致。' }
   }
@@ -2815,12 +2976,13 @@ export function guardedTool(tool, bridge, library, gate) {
     host: { type: 'integer' }, cleared: { type: 'integer' }, removedEmptyCells: { type: 'integer' }, index: { type: 'integer' },
     saveVerified: { type: 'boolean' }, saveFailureReasons: { type: 'array', items: { type: 'string' } },
     saveEvidence: { type: 'object', additionalProperties: true }, reopenRequired: { type: 'boolean' },
+    serverError: { type: 'object', additionalProperties: true },
     learning: { type: 'object', additionalProperties: true }, learningWarning: { type: 'string' },
     observation: { type: 'object', additionalProperties: true },
     guidance: { type: 'object', additionalProperties: true }, layoutLimit: { type: 'string' }, imageCount: { type: 'integer' },
   })
-  if (['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component'].includes(tool.name)) {
-    tool.description += ' 【创作前必做】先调 xiumi_guide action=guide，读返回的 hardRules（用户硬性规则 R1–R17）并逐条遵守：R1 标题/章节/分割线只能用秀米模板库组件、R2 配色与主题一致、R3 每段独立 cell、R4 图片按段落落位。'
+  if (['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component', 'xiumi_wrap'].includes(tool.name)) {
+    tool.description += ' 【创作前必做】先调 xiumi_guide action=guide，读返回的 hardRules（用户硬性规则 R1–R18）并逐条遵守：R1 标题/章节/分割线只能用秀米模板库组件、R2 配色与主题一致、R3 每段独立 cell、R4 图片按段落落位、R18 标题用艺术字/标题组件且正文尽量进模板组件。'
   }
   tool.execute = (args, exec) => {
     const producesContent = PRODUCE_TOOLS.has(tool.name)
@@ -2829,7 +2991,7 @@ export function guardedTool(tool, bridge, library, gate) {
     if (producesContent && gate) {
       const at = Number(gate.at) || 0
       if (!at) {
-        throw new Error('还没读制作指南和硬性规则，拒绝创作或修改。这是硬规定：请先调用 xiumi_guide action=guide（intent 写明本次题材、读者与限制），读完返回的 hardRules（R1–R17）再开始创作、新建、保存或修改。')
+        throw new Error('还没读制作指南和硬性规则，拒绝创作或修改。这是硬规定：请先调用 xiumi_guide action=guide（intent 写明本次题材、读者与限制），读完返回的 hardRules（R1–R18）再开始创作、新建、保存或修改。')
       }
       if (Date.now() - at > GUIDE_TTL_MS) {
         throw new Error('上次阅读制作指南和硬性规则已超过 60 分钟，知识可能过期。这是硬规定：请重新调用 xiumi_guide action=guide 后再创作或修改。')
@@ -2837,7 +2999,7 @@ export function guardedTool(tool, bridge, library, gate) {
     }
     const candidate = exec?.agent?.id ?? exec?.agent?.session?.id
     const owner = typeof candidate === 'string' ? candidate : 'shared'
-    const boundWrite = ['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest'].includes(tool.name)
+    const boundWrite = ['xiumi_write', 'xiumi_compose', 'xiumi_edit', 'xiumi_component', 'xiumi_wrap', 'xiumi_template', 'xiumi_asset', 'xiumi_image_insert', 'xiumi_image_manifest'].includes(tool.name)
       || (tool.name === 'xiumi_articles' && ['open', 'new', 'save', 'update'].includes(args?.action))
       || (tool.name === 'xiumi_delete_cells' && args?.dryRun !== true)
     if (owner === 'shared' && boundWrite) throw new Error('缺少 DSH 对话身份，拒绝共享目标写入；请从正常 Agent 工具调用。')
@@ -2875,6 +3037,7 @@ export function apply(ctx, config) {
       register(catalogTool(bridge)),
       register(templateTool(bridge)),
       register(componentTool(bridge)),
+      register(wrapTool(bridge)),
       register(assetTool(bridge)),
       register(quotaTool(bridge)),
       register(uploadTool(bridge)),

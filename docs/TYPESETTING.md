@@ -20,5 +20,6 @@
 - 一组配色：主题红 `#C00000`、正文 `#3E3E3E`、注释 `#8A8A8A`、极浅卡片底 `#FFF9F6`。只适用于相符题材，注释也需检查可读性。六篇样例另有蓝、绿、橙与灰黑路线，不设唯一默认主色。
 - `85580`：底色标题实例；`86545`：装饰分割线实例；`87993`：底色卡片候选；`88164` / `88133`：关注引导实例，仅在内容确有该用途时采用。
 - 组件文字是否可改，要看当前模型、文字格及填充结果并复查。`filled:[]` 不足以证明字在图片里；不能把不可填组件当成功写入。标题优先保留文字层，图形用组件、CSS、SVG或有权使用的媒体；不用手打装饰字符模拟图形。
+- 组件编排先看 `xiumi_template preview=true` 的界面截图，再用 `xiumi_component afterText` 按段落落位；插入后核对 `slots`（`filled:false` 且仍有文字的就是未填占位）与 `imageSlots`。内容卡正文可用 `setText.paragraphs` 写入同一内容槽（多个 `<p>` 同 cell），图片槽可用 `setImages` 或 `xiumi_image_insert slotPath` 替换；图片会沿用模板裁切/尺寸，比例不合适会出问题。已写好的顶层段落/图片可用 `xiumi_wrap` 搬进组件的正文内容槽（传 `slotPath`、`fromText`、`toText`、`confirm=true`）：保留独立 cell 与源样式，替换槽内占位项并回到原内容位置。搜「艺术字」可用别名展开，`pages` 控制翻页。审美配方见 [AESTHETIC_PLAYBOOK.md](AESTHETIC_PLAYBOOK.md)。
 
 样例测量和适用条件见 [批次A](research/layout-a.md)、[批次B](research/layout-b.md)。桌面预览数值、SVG内部坐标、编辑器可填性、手机显示和微信兼容是不同的验证对象。

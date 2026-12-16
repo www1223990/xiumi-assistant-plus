@@ -656,6 +656,233 @@ COMPONENT_SET_TEXT_JS = r"""
 }
 """
 
+# 读取模板组件内部的图片 cell（image slots）；只读，不改动。
+IMAGE_CELLS_JS = r"""
+() => {
+  const root = document.querySelector('.tn-working-pallet') || document.body;
+  const images = [];
+  const seen = new Set();
+  for (const el of root.querySelectorAll('.tn-cell-image')) {
+    if (!(el instanceof HTMLElement) || seen.has(el)) continue;
+    seen.add(el);
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) continue;
+    let scope = null;
+    try { scope = window.angular ? angular.element(el).scope() : null; } catch (e) { scope = null; }
+    if (!scope || !scope.cell) {
+      try {
+        const s2 = angular.element(el.closest('.tn-cell') || el).scope();
+        if (s2 && s2.cell) scope = s2;
+      } catch (e) { scope = null; }
+    }
+    if (!scope || !scope.cell) continue;
+    const img = el.querySelector('img');
+    const rawSrc = String(scope.cell.src || (img ? (img.getAttribute('src') || img.src) : ''));
+    images.push({
+      order: images.length,
+      path: scope.cellPath ? String(scope.cellPath) : '',
+      src: rawSrc.split('?', 1)[0],
+      fullSrc: rawSrc,
+      imgSrc: img ? String(img.currentSrc || img.src || '') : '',
+      x: Math.round(r.x), y: Math.round(r.y),
+      w: Math.round(r.width), h: Math.round(r.height)
+    });
+  }
+  return { url: location.href, images, count: images.length };
+}
+"""
+
+# 只改 Angular 模型里的 image cell.src，不重建组件、不改图片样式。
+COMPONENT_SET_IMAGE_JS = r"""
+([path, nextSrc, expectedBase]) => {
+  const cells = Array.from(document.querySelectorAll('.tn-working-pallet .tn-cell-image'))
+    .map((el) => {
+      let scope = null;
+      try { scope = window.angular ? angular.element(el).scope() : null; } catch (e) { scope = null; }
+      if (!scope || !scope.cell) {
+        try {
+          const s2 = angular.element(el.closest('.tn-cell') || el).scope();
+          if (s2 && s2.cell) scope = s2;
+        } catch (e) { scope = null; }
+      }
+      return { el, scope, cell: scope && scope.cell ? scope.cell : null,
+        path: scope && scope.cellPath ? String(scope.cellPath) : '' };
+    })
+    .filter(item => item.cell);
+  const target = path ? cells.find(item => item.path === path) : null;
+  if (!target) return { ok: false, error: '未找到目标图片槽（可能已被重组）' };
+  const before = String(target.cell.src || '');
+  const norm = (value) => {
+    let s = String(value || '').split('?', 1)[0];
+    if (s.indexOf('//') === 0) s = 'https:' + s;
+    return s;
+  };
+  if (expectedBase && norm(before) !== norm(expectedBase)) {
+    return { ok: false, error: '目标图片槽已变化', expected: expectedBase, actual: norm(before) };
+  }
+  try {
+    if (target.scope.$apply) {
+      target.scope.$apply(() => { target.cell.src = nextSrc; });
+    } else {
+      target.cell.src = nextSrc;
+    }
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+  return {
+    ok: true,
+    before: norm(before),
+    actual: String(target.cell.src || ''),
+    path: target.path
+  };
+}
+"""
+
+# 把一个顶层正文区间（仅文本/图片 item）搬进模板组件的内容槽，
+# 用原内容替换槽里的占位项，并把组件移动到原内容所在位置。
+WRAP_COMPONENT_CONTENT_JS = r"""
+(payload) => {
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const root = document.querySelector('.tn-working-pallet') || document.body;
+  const fromText = clean(payload && payload.fromText);
+  const toText = clean(payload && payload.toText) || fromText;
+  const slotPath = String((payload && payload.slotPath) || '');
+  const dryRun = !!(payload && payload.dryRun);
+  const plain = (html) => {
+    const div = document.createElement('div');
+    div.innerHTML = String(html || '');
+    return clean(div.textContent || '');
+  };
+  const topPattern = /^_\$\.pages:\d+\.layers:\d+\.comps:\d+\.txt\d+$/;
+  const topScopes = [];
+  for (const el of root.querySelectorAll("div[contenteditable='true']")) {
+    if (el.querySelector("div[contenteditable='true']")) continue;
+    let scope = null;
+    try { scope = window.angular ? angular.element(el).scope() : null; } catch (e) { scope = null; }
+    if (scope && scope.cell && topPattern.test(String(scope.cellPath || ''))) topScopes.push(scope);
+  }
+  if (!topScopes.length) return { ok: false, error: '找不到顶层正文容器（没有顶层文本 cell）' };
+  const topGroup = topScopes[0].parentCell;
+  if (!topGroup || !Array.isArray(topGroup.items)) return { ok: false, error: '顶层正文容器不可用' };
+  const topItems = topGroup.items;
+  const kindOf = (item) => {
+    if (!item || typeof item !== 'object') return '';
+    const keys = Object.keys(item).filter((key) => key !== '_comp' && key.indexOf('$') !== 0);
+    if (keys.length === 1 && keys[0] === 'txt1') return 'text';
+    if (keys.length === 1 && keys[0] === 'img1') return 'image';
+    return '';
+  };
+  const itemPlain = (item) => {
+    if (!item || typeof item !== 'object') return '';
+    let text = '';
+    for (const key of Object.keys(item)) {
+      if (key === '_comp' || key.indexOf('$') === 0) continue;
+      const value = item[key];
+      if (value && value.type === 'text') text += ' ' + plain(value.text);
+    }
+    return clean(text);
+  };
+  if (!fromText) return { ok: false, error: 'fromText 不能为空' };
+  const fromHits = [];
+  const toHits = [];
+  topItems.forEach((item, index) => {
+    if (kindOf(item) !== 'text') return;
+    const text = itemPlain(item);
+    if (text.includes(fromText)) fromHits.push(index);
+    if (text.includes(toText)) toHits.push(index);
+  });
+  if (fromHits.length !== 1) {
+    return { ok: false, error: 'fromText 必须只匹配一个顶层正文段落', matchCount: fromHits.length };
+  }
+  if (toHits.length !== 1) {
+    return { ok: false, error: 'toText 必须只匹配一个顶层正文段落', matchCount: toHits.length };
+  }
+  const fromIndex = fromHits[0];
+  const toIndex = toHits[0];
+  if (fromIndex > toIndex) return { ok: false, error: 'fromText 出现在 toText 之后' };
+  const sourceItems = topItems.slice(fromIndex, toIndex + 1);
+  const sourceKinds = sourceItems.map(kindOf);
+  if (sourceKinds.some((kind) => !kind)) {
+    return { ok: false, error: '选区包含非文本/图片的顶层元素，不能整体搬入内容槽', sourceKinds };
+  }
+  const report = {
+    fromIndex,
+    toIndex,
+    sourceCount: sourceItems.length,
+    sourceKinds,
+    fromFullText: itemPlain(topItems[fromIndex]),
+    toFullText: itemPlain(topItems[toIndex]),
+  };
+  if (dryRun) return { ok: true, dryRun: true, ...report };
+  if (!slotPath) return { ok: false, error: '缺少目标内容槽 slotPath' };
+  let slotScope = null;
+  for (const el of root.querySelectorAll("div[contenteditable='true']")) {
+    if (el.querySelector("div[contenteditable='true']")) continue;
+    let scope = null;
+    try { scope = window.angular ? angular.element(el).scope() : null; } catch (e) { scope = null; }
+    if (scope && scope.cell && String(scope.cellPath || '') === slotPath) {
+      slotScope = scope;
+      break;
+    }
+  }
+  if (!slotScope) return { ok: false, error: '找不到目标内容槽（slotPath 不存在）' };
+  const targetCell = slotScope.cell;
+  const targetParent = slotScope.parentCell;
+  if (!targetParent || !Array.isArray(targetParent.items)) {
+    return { ok: false, error: '目标内容槽没有可用的父级组' };
+  }
+  if (targetParent === topGroup) return { ok: false, error: 'slotPath 指向顶层正文，不能作为内容槽' };
+  const containsCell = (value, needle, depth = 0, seen = new WeakSet()) => {
+    if (!value || typeof value !== 'object' || depth > 8 || seen.has(value)) return false;
+    if (value === needle) return true;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (containsCell(item, needle, depth + 1, seen)) return true;
+      }
+      return false;
+    }
+    for (const key of Object.keys(value)) {
+      if (key === '_comp') continue;
+      if (containsCell(value[key], needle, depth + 1, seen)) return true;
+    }
+    return false;
+  };
+  const targetItemIndex = targetParent.items.findIndex((item) => containsCell(item, targetCell));
+  if (targetItemIndex < 0) return { ok: false, error: '内容槽所在项目未找到' };
+  const cardItem = topItems.find((item) => containsCell(item, targetCell));
+  if (!cardItem) return { ok: false, error: '内容槽组件不在顶层正文中' };
+  if (sourceItems.includes(cardItem)) return { ok: false, error: '来源范围包含目标组件自身' };
+  const prevItem = fromIndex > 0 ? topItems[fromIndex - 1] : null;
+  targetParent.items.splice(targetItemIndex, 1, ...sourceItems);
+  for (let index = topItems.length - 1; index >= 0; index--) {
+    if (sourceItems.includes(topItems[index])) topItems.splice(index, 1);
+  }
+  const cardIndex = topItems.indexOf(cardItem);
+  if (cardIndex >= 0) topItems.splice(cardIndex, 1);
+  let insertIndex = 0;
+  if (prevItem) {
+    const prevIndex = topItems.indexOf(prevItem);
+    if (prevIndex >= 0) insertIndex = prevIndex + 1;
+  }
+  topItems.splice(insertIndex, 0, cardItem);
+  try {
+    const rootScope = slotScope.$root || window.angular.element(document.body).scope();
+    if (rootScope && rootScope.$apply) rootScope.$apply();
+  } catch (e) {
+    return { ok: false, error: '移动后刷新失败：' + String(e && e.message ? e.message : e), ...report };
+  }
+  return {
+    ok: true,
+    ...report,
+    cardTopIndex: insertIndex,
+    targetSlotPath: slotPath,
+    movedSourceItems: sourceItems.length,
+    replacedTargetItem: true,
+  };
+}
+"""
+
 # 素材库分类采样：只读左侧「图片素材」面板里的可见一级分类。
 ASSET_CATEGORIES_JS = r"""
 () => {
@@ -762,6 +989,26 @@ async () => {
 # 「我的图文」当前使用量：只数当前列表卡片，不依赖“已到上限”提示是否出现。
 QUOTA_ARTICLE_COUNT_JS = r"""
 () => {
+  // Authoritative total exposed by the Angular controller on 我的图文.
+  // Reading it avoids counting only the first lazy-loaded page of .show-item cards.
+  try {
+    if (window.angular) {
+      const candidates = Array.from(document.querySelectorAll('.show-item, [ng-repeat]')).slice(0, 120);
+      candidates.push(document.body);
+      for (const el of candidates) {
+        if (!el) continue;
+        let scope = angular.element(el).scope();
+        for (let i = 0; scope && i < 8; i++, scope = scope.$parent) {
+          if (scope && typeof scope.totalShowCount === 'number' && Number.isFinite(scope.totalShowCount)) {
+            return scope.totalShowCount;
+          }
+        }
+      }
+    }
+  } catch (e) {}
+  const body = String(document.body ? document.body.innerText : '').replace(/\s+/g, ' ');
+  const stated = body.match(/文件保存数量\s*[（(]\s*(\d+)\s*(?:[/／]\s*(\d+)\s*)?[)）]/);
+  if (stated) return Number(stated[1]);
   const seen = new Set();
   let count = 0;
   for (const card of document.querySelectorAll('.show-item')) {
@@ -2580,6 +2827,7 @@ class Bridge:
         self._cancel_event = None
         self._expected_target: dict[str, Any] | None = None
         self._document_token = uuid.uuid4().hex
+        self.component_history: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------ 内部
     def _ensure_playwright(self):
@@ -3600,6 +3848,81 @@ class Bridge:
     def _template_cards(self, page) -> dict[str, Any]:
         return page.evaluate(TEMPLATE_CARDS_JS)
 
+    def _template_query_terms(self, query: str) -> list[str]:
+        """Expand art-title/art-word searches into real Xiumi search terms.
+
+        Xiumi has no literal 「艺术字」 template tag; the actual decorative
+        title families are 文字纹理/文字阴影/渐变标题/动态标题/图片标题 etc.
+        """
+        raw = str(query or "").strip()
+        aliases = {
+            "艺术字": ["文字纹理", "文字阴影", "渐变标题", "动态标题", "图片标题"],
+            "艺术字模板": ["文字纹理", "文字阴影", "渐变标题", "动态标题", "图片标题"],
+            "艺术字体": ["文字纹理", "文字阴影", "渐变标题", "动态标题", "图片标题"],
+            "艺术标题": ["文字纹理", "文字阴影", "渐变标题", "动态标题", "图片标题"],
+            "美术字": ["文字纹理", "文字阴影", "渐变标题", "动态标题", "图片标题"],
+            "装饰标题": ["文字纹理", "文字阴影", "渐变标题", "动态标题", "图片标题", "框线标题", "底色标题"],
+        }
+        terms = aliases.get(raw) or aliases.get(raw.lower())
+        return list(terms) if terms else ([raw] if raw else [])
+
+    def _template_next_page(self, page) -> bool:
+        clicked = page.evaluate(
+            r"""
+            () => {
+              const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+              const root = document.querySelector('.tn-dialog-template-comps-browser');
+              if (!root) return false;
+              const candidates = Array.from(root.querySelectorAll('a,button,li'))
+                .filter((el) => clean(el.innerText) === '›' && el.getBoundingClientRect().width > 2);
+              const visible = candidates.find((el) => {
+                const r = el.getBoundingClientRect();
+                return r.y > 0 && r.y < window.innerHeight;
+              });
+              const target = visible || candidates[0];
+              if (!target) return false;
+              target.click();
+              return true;
+            }
+            """
+        )
+        if clicked:
+            time.sleep(1.5)
+        return bool(clicked)
+
+    def _template_collect_pages(self, page, max_pages: int) -> tuple[dict[str, Any], int]:
+        """Read up to max_pages from the currently filtered template result."""
+        try:
+            pages = int(max_pages)
+        except Exception:
+            pages = 1
+        pages = max(1, min(10, pages))
+        cards: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        last: dict[str, Any] = {}
+        pages_fetched = 0
+        for _attempt in range(pages):
+            data = self._template_cards(page)
+            last = data
+            fresh = 0
+            for card in data.get("cards") or []:
+                key = str(card.get("id") or f"idx:{card.get('domIndex')}:{card.get('title')}")
+                if key in seen:
+                    continue
+                seen.add(key)
+                cards.append(card)
+                fresh += 1
+            if not fresh:
+                break
+            pages_fetched += 1
+            if pages_fetched >= pages:
+                break
+            if not self._template_next_page(page):
+                break
+        out = dict(last or {})
+        out["cards"] = cards
+        return out, pages_fetched
+
     def _select_template_category(self, page, category: str) -> bool:
         clicked = bool(
             page.evaluate(
@@ -3829,6 +4152,13 @@ class Bridge:
         """只读列出模板库；默认只返回免费模板，付费项只计数不返回。"""
         page = self._require_page()
         self._ensure_library_page(page)
+        screenshot_path = ""
+        preview = params.get("preview") is True or params.get("screenshot") is True
+        try:
+            max_pages = max(1, min(10, int(params.get("pages", 1) or 1)))
+        except Exception:
+            max_pages = 1
+        pages_fetched = 1
         try:
             self._open_template_browser(page)
             category = str(params.get("category") or "").strip()
@@ -3836,6 +4166,8 @@ class Bridge:
             include_paid = params.get("includePaid") is True
             has_category = bool(category and category not in ("全部", "all", "*"))
             combined = bool(has_category and query)
+            query_terms = self._template_query_terms(query)
+            alias_mode = bool(query and len(query_terms) > 1)
             # 秀米弹窗里「分类」和搜索框互斥：先选分类再输入关键词会把
             # 分类清掉，反过来也会清掉搜索词。只选分类由 UI 过滤；组合
             # 查询保留搜索结果并用目录词汇做本地过滤。
@@ -3853,25 +4185,51 @@ class Bridge:
                     )
                 time.sleep(3)
             if query:
-                if not self._set_template_search(page, query):
+                if not self._set_template_search(page, query_terms[0]):
                     raise RuntimeError("未找到模板搜索框，无法按关键词搜索。")
-            data = self._template_cards(page)
+                merged: list[dict[str, Any]] = []
+                seen_ids: set[str] = set()
+                data: dict[str, Any] = {}
+                pages_fetched = 0
+                for term in query_terms:
+                    if term != query_terms[0]:
+                        if not self._set_template_search(page, term):
+                            raise RuntimeError("未找到模板搜索框，无法按关键词搜索。")
+                    term_data, term_pages = self._template_collect_pages(page, max_pages)
+                    pages_fetched += term_pages
+                    data = term_data
+                    for card in term_data.get("cards") or []:
+                        key = str(card.get("id") or f"idx:{card.get('domIndex')}:{card.get('title')}")
+                        if key in seen_ids:
+                            continue
+                        seen_ids.add(key)
+                        merged.append(card)
+                data = dict(data or {})
+                data["cards"] = merged
+            else:
+                data, pages_fetched = self._template_collect_pages(page, max_pages)
+            if preview:
+                try:
+                    shot = self.screenshot({"name": "template-preview"})
+                    screenshot_path = str(shot.get("path") or "")
+                except Exception as exc:
+                    _log(f"模板预览截图失败: {type(exc).__name__}: {exc}")
         finally:
             # 只读列表不应留下遮挡编辑器的弹窗；否则随后保存/新建会被弹窗挡住。
             self._close_template_browser(page)
         items: list[dict[str, Any]] = []
         skipped = 0
         category_tokens: set[str] = set()
-        if combined:
+        if has_category and (combined or alias_mode):
             category_tokens, _found = self._template_category_tokens(category)
         for card in data.get("cards", []):
             if not card.get("free") and not include_paid:
                 skipped += 1
                 continue
             haystack = f"{card.get('title', '')} {card.get('preview', '')} {' '.join(card.get('tags') or [])}".lower()
-            if query and query.lower() not in haystack:
+            if query and not alias_mode and query.lower() not in haystack:
                 continue
-            if combined and not self._card_in_template_category(card, category, category_tokens):
+            if (combined or alias_mode) and has_category and not self._card_in_template_category(card, category, category_tokens):
                 continue
             item = dict(card)
             item["category"] = category or "全部"
@@ -3882,13 +4240,18 @@ class Bridge:
             "title": data.get("title", ""),
             "category": category or "全部",
             "query": query,
+            "expandedQueries": query_terms if alias_mode else [],
+            "pagesFetched": pages_fetched,
             "items": items,
             "total": len(items),
             "skippedPaid": skipped,
             "skippedReasons": ["VIP/付费模板"] if skipped else [],
+            "screenshotPath": screenshot_path,
             "message": (
                 f"已读取模板库，返回 {len(items)} 个免费模板"
                 + (f"，跳过 {skipped} 个 VIP/付费模板" if skipped else "")
+                + (f"；别名「{query}」已展开为 {'、'.join(query_terms)}" if alias_mode else "")
+                + (f"，读取 {pages_fetched} 页" if pages_fetched > 1 else "")
                 + "。"
             ),
         }
@@ -3982,6 +4345,28 @@ class Bridge:
         before_paths = {str(c.get("path") or "") for c in before_cells if c.get("path")}
         if before_paths:
             added = [c for c in after_cells if not c.get("path") or str(c.get("path")) not in before_paths]
+            # 组件插入会让插入点之后已有正文 cell 的 Angular scope path 整体后移，
+            # 只按 path 做差分会把它们误判为“新增”。对顶层正文 cell（path 形如
+            # _$.pages:0.layers:0.comps:7.txt1）再按文本+样式指纹排除一次；
+            # 组件内部的 col/row 嵌套 cell 不走这条排除，避免漏掉空槽位。
+            remaining = Counter(
+                self._cell_content_fingerprint(c) for c in before_cells
+            )
+            filtered: list[dict[str, Any]] = []
+            for cell in added:
+                path = str(cell.get("path") or "")
+                is_top_body = bool(
+                    re.fullmatch(
+                        r"_\$\.pages:\d+\.layers:\d+\.comps:\d+\.txt\d+", path
+                    )
+                )
+                if is_top_body:
+                    key = self._cell_content_fingerprint(cell)
+                    if remaining[key] > 0:
+                        remaining[key] -= 1
+                        continue
+                filtered.append(cell)
+            return filtered
         else:
             counts = Counter(self._cell_fingerprint(c) for c in before_cells)
             added = []
@@ -3992,6 +4377,192 @@ class Bridge:
                 else:
                     added.append(cell)
         return added
+
+    @staticmethod
+    def _cell_content_fingerprint(cell: dict[str, Any]) -> str:
+        style = cell.get("style") if isinstance(cell.get("style"), dict) else {}
+        return json.dumps(
+            {"text": cell.get("text") or "", "style": style},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    def _image_cells(self, page) -> dict[str, Any]:
+        data = page.evaluate(IMAGE_CELLS_JS)
+        if not isinstance(data, dict) or not isinstance(data.get("images"), list):
+            raise RuntimeError("读取组件图片槽失败：页面没有返回可识别的图片列表。")
+        return data
+
+    @staticmethod
+    def _image_base_src(image: dict[str, Any]) -> str:
+        src = str(image.get("src") or "").split("?", 1)[0]
+        if src.startswith("//"):
+            return "https:" + src
+        return src
+
+    def _images_added(self, before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+        """Find image cells introduced by a component while ignoring shifted existing cells."""
+        before_images = before.get("images") or []
+        after_images = after.get("images") or []
+        before_paths = {
+            str(item.get("path") or "") for item in before_images if item.get("path")
+        }
+        if before_paths:
+            added = [
+                item for item in after_images
+                if not item.get("path") or str(item.get("path")) not in before_paths
+            ]
+            remaining = Counter(self._image_base_src(item) for item in before_images)
+            filtered: list[dict[str, Any]] = []
+            for image in added:
+                path = str(image.get("path") or "")
+                # Top-level body images shift their comps index when a component is
+                # inserted before them; remove those by source fingerprint. Nested
+                # component images (comps:12.col2:0.img1) are kept.
+                is_top_image = bool(
+                    re.fullmatch(
+                        r"_\$\.pages:\d+\.layers:\d+\.comps:\d+\.img\d+", path
+                    )
+                )
+                if is_top_image:
+                    key = self._image_base_src(image)
+                    if remaining[key] > 0:
+                        remaining[key] -= 1
+                        continue
+                filtered.append(image)
+            return filtered
+        counts = Counter(self._image_base_src(item) for item in before_images)
+        added = []
+        for image in after_images:
+            key = self._image_base_src(image)
+            if counts[key] > 0:
+                counts[key] -= 1
+            else:
+                added.append(image)
+        return added
+
+    @staticmethod
+    def _template_image_src(url: str) -> str:
+        value = str(url or "").strip()
+        if value.startswith("https://"):
+            return "//" + value[len("https://"):]
+        if value.startswith("http://"):
+            return "//" + value[len("http://"):]
+        return value
+
+    def _resolve_component_image_urls(
+        self, page, specs: list[dict[str, Any]]
+    ) -> dict[str, str]:
+        needed: list[str] = []
+        for spec in specs:
+            mappings = spec.get("setImages") or []
+            if not isinstance(mappings, list):
+                raise ValueError("setImages 必须是数组。")
+            for mapping in mappings:
+                if not isinstance(mapping, dict):
+                    raise ValueError("setImages 的每一项必须是对象。")
+                if str(mapping.get("url") or mapping.get("src") or "").strip():
+                    continue
+                image_id = str(mapping.get("imageId") or mapping.get("id") or "").strip()
+                if not image_id:
+                    raise ValueError("setImages 需要 imageId，或直接给 url/src。")
+                if image_id not in needed:
+                    needed.append(image_id)
+        resolved: dict[str, str] = {}
+        if not needed:
+            return resolved
+        self._open_my_gallery(page)
+        for image_id in needed:
+            card = self._gallery_card_for(page, {"imageId": image_id})
+            url = str(card.get("url") or card.get("thumbnail") or "").strip()
+            if not url:
+                raise RuntimeError(f"图库图片「{image_id}」没有可用地址。")
+            resolved[image_id] = url
+        return resolved
+
+    def _set_component_images(
+        self,
+        page,
+        image_slots: list[dict[str, Any]],
+        mappings: list[dict[str, Any]],
+        resolved_urls: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        used_paths: set[str] = set()
+        for mapping_index, mapping in enumerate(mappings):
+            if not isinstance(mapping, dict):
+                results.append({"ok": False, "reason": "映射项不是对象"})
+                continue
+            target: dict[str, Any] | None = None
+            path = str(mapping.get("path") or "").strip()
+            original_src = str(mapping.get("originalSrc") or "").strip()
+            slot_index = mapping.get("slotIndex")
+            if path:
+                target = next(
+                    (item for item in image_slots if str(item.get("path") or "") == path),
+                    None,
+                )
+            elif slot_index is not None:
+                try:
+                    idx = int(slot_index)
+                except Exception:
+                    idx = -1
+                if 0 <= idx < len(image_slots):
+                    target = image_slots[idx]
+            elif original_src:
+                target = next(
+                    (
+                        item for item in image_slots
+                        if original_src in self._image_base_src(item)
+                    ),
+                    None,
+                )
+            elif mapping_index < len(image_slots):
+                target = image_slots[mapping_index]
+            entry: dict[str, Any] = {
+                "mappingIndex": mapping_index,
+                "slotIndex": (image_slots.index(target) if target in image_slots else -1),
+                "path": str(target.get("path") or "") if target else path,
+                "ok": False,
+            }
+            if target is None:
+                entry["reason"] = "图片槽不存在或 slotIndex 超范围"
+                results.append(entry)
+                continue
+            target_path = entry["path"]
+            if target_path in used_paths:
+                entry["reason"] = "同一图片槽被重复指定"
+                results.append(entry)
+                continue
+            image_id = str(mapping.get("imageId") or mapping.get("id") or "").strip()
+            url = str(mapping.get("url") or mapping.get("src") or "").strip()
+            if not url and image_id:
+                url = str(resolved_urls.get(image_id) or "")
+            if not url:
+                entry["reason"] = "未找到可用图片地址（检查 imageId / url）"
+                results.append(entry)
+                continue
+            expected = self._image_base_src(target)
+            set_result = page.evaluate(
+                COMPONENT_SET_IMAGE_JS,
+                [target_path, self._template_image_src(url), expected],
+            )
+            if not isinstance(set_result, dict) or not set_result.get("ok"):
+                entry["reason"] = str(
+                    (set_result or {}).get("error") or "写入图片 cell.src 失败"
+                )
+                results.append(entry)
+                continue
+            used_paths.add(target_path)
+            entry.update({
+                "ok": True,
+                "imageId": image_id,
+                "src": self._template_image_src(url),
+                "actual": str(set_result.get("actual") or ""),
+            })
+            results.append(entry)
+        return results
 
     def _resolve_template_id(self, page, template_id: str) -> dict[str, Any] | None:
         """按 id 从模板接口定位模板，供未出现在当前列表时的通用回退。"""
@@ -4030,14 +4601,33 @@ class Bridge:
         if not template_id and not query:
             raise ValueError("组件插入需要 templateId，或 query + index 定位模板。")
         self._open_template_browser(page)
-        if query:
-            if not self._set_template_search(page, query):
-                raise RuntimeError("未找到模板搜索框，无法按关键词定位组件。")
-        data = self._template_cards(page)
-        cards = data.get("cards") or []
         selected = None
-        if template_id:
-            selected = next((c for c in cards if str(c.get("id") or "") == template_id), None)
+        query_terms = self._template_query_terms(query) if query else []
+        alias_mode = bool(query and len(query_terms) > 1)
+        if alias_mode and not template_id:
+            self._close_template_browser(page)
+            raise RuntimeError(
+                "艺术字/艺术标题等别名检索只用于 xiumi_template 搜索；"
+                "请先从搜索结果把 templateId 传给 xiumi_component(查询插入不展开别名)。"
+            )
+        cards: list[dict[str, Any]] = []
+        if query:
+            for term in (query_terms if alias_mode else [query]):
+                if not self._set_template_search(page, term):
+                    raise RuntimeError("未找到模板搜索框，无法按关键词定位组件。")
+                term_cards = self._template_cards(page).get("cards") or []
+                cards.extend(term_cards)
+                if template_id:
+                    selected = next(
+                        (c for c in term_cards if str(c.get("id") or "") == template_id),
+                        None,
+                    )
+                    if selected is not None:
+                        break
+        else:
+            cards = self._template_cards(page).get("cards") or []
+            if template_id:
+                selected = next((c for c in cards if str(c.get("id") or "") == template_id), None)
         if selected is None and query and index_value is not None:
             try:
                 selected = next((c for c in cards if int(c.get("index")) == int(index_value)), None)
@@ -4093,7 +4683,17 @@ class Bridge:
             self._check_cancelled()
             if not isinstance(mapping, dict):
                 continue
-            text = str(mapping.get("text") or "")
+            raw_paragraphs = mapping.get("paragraphs")
+            paragraphs: list[str] | None = None
+            if raw_paragraphs is not None:
+                if not isinstance(raw_paragraphs, list) or any(
+                    not isinstance(item, str) for item in raw_paragraphs
+                ):
+                    raise ValueError("setText.paragraphs 必须是字符串数组。")
+                paragraphs = list(raw_paragraphs)
+                text = "\n".join(paragraphs)
+            else:
+                text = str(mapping.get("text") or "")
             original = mapping.get("original")
             original = str(original) if original is not None else None
             cell_index = mapping.get("cellIndex")
@@ -4150,7 +4750,19 @@ class Bridge:
                 filled.append(entry)
                 continue
             used.add(local_index)
-            html = "<p>" + escape(text).replace("\n", "<br>") + "</p>"
+            if paragraphs is not None:
+                # A template content slot may hold multiple <p>; Xiumi preserves
+                # this structure on save. This is intentionally distinct from
+                # top-level body cells (R3), which remain one paragraph per cell.
+                html = (
+                    "".join(
+                        "<p>" + escape(paragraph).replace("\n", "<br>") + "</p>"
+                        for paragraph in paragraphs
+                    )
+                    or "<p><br></p>"
+                )
+            else:
+                html = "<p>" + escape(text).replace("\n", "<br>") + "</p>"
             self._check_cancelled()
             # 组件刚插入时 Angular 还在异步渲染，dump 时的 plain 与此刻可能不同；
             # path 已经能唯一定位，这里不再用旧 plain 做前置校验（否则必然误报「文本已变化」）。
@@ -4169,6 +4781,25 @@ class Bridge:
             filled.append(entry)
         return filled
 
+    @staticmethod
+    def _component_kind(title: str, tags: Any) -> str:
+        """Classify a free template component for aesthetic variety checks."""
+        tag_text = " ".join(str(tag) for tag in (tags or [])) if isinstance(tags, list) else str(tags or "")
+        haystack = f"{title or ''} {tag_text}"
+        if "分割线" in haystack or "分隔符" in haystack:
+            return "divider"
+        if any(word in haystack for word in ("引导关注", "二维码", "关注")):
+            return "follow"
+        if any(word in haystack for word in ("卡片", "引用", "对话/问答")):
+            return "card"
+        if "标题" in haystack:
+            return "title"
+        if any(word in haystack for word in ("图文", "布局", "左右图文", "上下图文")):
+            return "layout"
+        if "图片" in haystack:
+            return "image"
+        return "other"
+
     def component_insert(self, params: dict[str, Any]) -> dict[str, Any]:
         """按模板插入免费组件，并只改模型 text 填充占位文字；不保存、不发布。"""
         page = self._require_page()
@@ -4186,20 +4817,50 @@ class Bridge:
                 spec = dict(item)
                 if "setText" not in spec and params.get("setText"):
                     spec["setText"] = params.get("setText")
+                if "setImages" not in spec and params.get("setImages"):
+                    spec["setImages"] = params.get("setImages")
+                if "afterText" not in spec and params.get("afterText"):
+                    spec["afterText"] = params.get("afterText")
+                if "position" not in spec and params.get("position") is not None:
+                    spec["position"] = params.get("position")
                 specs.append(spec)
         else:
             specs = [dict(params)]
+        if len(specs) == 1:
+            spec = specs[0]
+            if not spec.get("afterText") and params.get("afterText"):
+                spec["afterText"] = params.get("afterText")
+            if "position" not in spec and params.get("position") is not None:
+                spec["position"] = params.get("position")
         for spec in specs:
             self._check_cancelled()
             if not str(spec.get("templateId") or spec.get("id") or "").strip() and not str(spec.get("query") or "").strip():
                 raise ValueError("每个组件需要 templateId，或 query + index。")
+        if len(specs) > 1:
+            anchors = [
+                (
+                    str(spec.get("afterText") or "").strip(),
+                    "" if spec.get("position") is None else str(spec.get("position")).strip(),
+                )
+                for spec in specs
+                if str(spec.get("afterText") or "").strip()
+                or spec.get("position") is not None
+            ]
+            if len(anchors) != len(set(anchors)):
+                raise ValueError(
+                    "components 批量插入时，同一锚点只能绑定一个组件；"
+                    "请为每个组件使用不同的 afterText/position，或分多次调用。"
+                )
 
+        resolved_image_urls = self._resolve_component_image_urls(page, specs)
         initial = self._cells_state(page)
         initial_components = self._component_cells(page)
         cell_count_before = int(initial.get("count") or 0)
         component_count_before = int(initial_components.get("count") or 0)
         all_new: list[dict[str, Any]] = []
         all_filled: list[dict[str, Any]] = []
+        all_image_slots: list[dict[str, Any]] = []
+        all_images_set: list[dict[str, Any]] = []
         component_results: list[dict[str, Any]] = []
         inserted_components = 0
         for spec in specs:
@@ -4207,6 +4868,24 @@ class Bridge:
             self._check_cancelled()
             before_components = self._component_cells(page)
             before_component_count = int(before_components.get("count") or 0)
+            before_images = self._image_cells(page)
+            anchor_text = str(spec.get("afterText") or "").strip()
+            position = spec.get("position")
+            anchor_info: dict[str, Any] | None = None
+            if anchor_text or position is not None:
+                target = self._select_text_target(page, anchor_text, position)
+                if target is None:
+                    raise RuntimeError("当前正文没有可用于定位组件的文本 cell。")
+                if target.get("error"):
+                    raise RuntimeError(str(target.get("error") or "组件锚点未找到"))
+                anchor_info = {
+                    "afterText": anchor_text,
+                    "position": position,
+                    "matchedText": target.get("text", ""),
+                    "cellIndex": target.get("index"),
+                    "caretPlacedAfterAnchor": bool(target.get("caretPlacedAfterAnchor")),
+                }
+                time.sleep(0.3)
             selected = self._component_template_card(page, spec)
             time.sleep(2)
             after = self._cells_state(page)
@@ -4222,9 +4901,67 @@ class Bridge:
             if not isinstance(mappings, list):
                 raise ValueError("setText 必须是数组。")
             filled = self._fill_component_text(page, added, mappings) if mappings else []
+            after_images = self._image_cells(page)
+            added_images = self._images_added(before_images, after_images)
+            image_mappings = spec.get("setImages") or []
+            if not isinstance(image_mappings, list):
+                raise ValueError("setImages 必须是数组。")
+            images_set = (
+                self._set_component_images(
+                    page, added_images, image_mappings, resolved_image_urls
+                )
+                if image_mappings
+                else []
+            )
+            filled_globals = {
+                int(item.get("globalIndex"))
+                for item in filled
+                if item.get("ok") and item.get("globalIndex") is not None
+            }
+            current_cells = self._cells_state(page).get("cells") or []
+            current_by_path = {
+                str(cell.get("path") or ""): cell for cell in current_cells
+            }
+            slots: list[dict[str, Any]] = []
+            for local_index, cell in enumerate(added):
+                path = str(cell.get("path") or "")
+                current = current_by_path.get(path, cell)
+                global_index = int(current.get("order", cell.get("order", 0)) or 0)
+                style = current.get("style")
+                slots.append({
+                    "slotIndex": local_index,
+                    "cellIndex": global_index,
+                    "path": path,
+                    "text": str(current.get("plain") or ""),
+                    "originalText": str(cell.get("plain") or ""),
+                    "filled": global_index in filled_globals,
+                    "empty": not str(current.get("plain") or "").strip(),
+                    "style": style if isinstance(style, dict) else {},
+                })
             all_new.extend(added)
             all_filled.extend(filled)
+            all_image_slots.extend(added_images)
+            all_images_set.extend(images_set)
             inserted_components += 1
+            kind = self._component_kind(
+                str(selected.get("title") or ""), selected.get("tags") or []
+            )
+            self.component_history.append({
+                "templateId": str(selected.get("id") or ""),
+                "title": str(selected.get("title") or ""),
+                "kind": kind,
+                "tags": selected.get("tags") or [],
+                "anchor": (anchor_info or {}).get("afterText") or "",
+                "slots": len(slots),
+                "filled": sum(1 for slot in slots if slot.get("filled")),
+                "unfilledSlots": sum(
+                    1 for slot in slots
+                    if not slot.get("filled") and str(slot.get("text") or "").strip()
+                ),
+                "imageSlots": len(added_images),
+                "imagesSet": sum(1 for item in images_set if item.get("ok")),
+            })
+            self.component_history = self.component_history[-40:]
             component_results.append({
                 "template": {
                     "id": selected.get("id", ""),
@@ -4237,6 +4974,10 @@ class Bridge:
                 "componentCellCountBefore": before_component_count,
                 "componentCellCountAfter": after_component_count,
                 "filled": filled,
+                "slots": slots,
+                "imageSlots": added_images,
+                "imagesSet": images_set,
+                **({"anchor": anchor_info} if anchor_info else {}),
             })
             time.sleep(0.8)
 
@@ -4250,7 +4991,10 @@ class Bridge:
             screenshot_path = str(shot.get("path") or "")
         except Exception as exc:
             _log(f"组件插入成功截图失败: {type(exc).__name__}: {exc}")
-        ok = all(item.get("ok") for item in all_filled) if all_filled else True
+        ok = (
+            (all(item.get("ok") for item in all_filled) if all_filled else True)
+            and (all(item.get("ok") for item in all_images_set) if all_images_set else True)
+        )
         inserted_count = inserted_components
         return {
             "ok": ok,
@@ -4262,11 +5006,87 @@ class Bridge:
             "componentCellCountBefore": component_count_before,
             "componentCellCountAfter": component_count_after,
             "components": component_results,
+            "slots": [slot for item in component_results for slot in item.get("slots", [])],
+            "imageSlots": [slot for item in component_results for slot in item.get("imageSlots", [])],
+            "imagesSet": all_images_set,
             "screenshotPath": screenshot_path,
             "message": (
                 f"已插入 {inserted_components} 个免费组件（组件 cell 数 "
                 f"{component_count_before}→{component_count_after}），"
-                f"填充 {sum(1 for item in all_filled if item.get('ok'))}/{len(all_filled)} 处文字；尚未保存。"
+                f"填充 {sum(1 for item in all_filled if item.get('ok'))}/{len(all_filled)} 处文字"
+                + (
+                    f"，替换 {sum(1 for item in all_images_set if item.get('ok'))}/{len(all_images_set)} 个图片槽"
+                    if all_images_set
+                    else f"，识别 {len(all_image_slots)} 个图片槽"
+                )
+                + "；尚未保存。"
+            ),
+        }
+
+    def wrap_content(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Move existing top-level text/image items into a template content slot."""
+        if params.get("confirm") is not True:
+            raise ValueError("把已有内容搬进模板容器会改变正文结构，需要 confirm=true 确认。")
+        page = self._require_page()
+        if not self._editor_present(page):
+            raise RuntimeError("当前不是秀米图文编辑器；请先 article_new 或 article_open。")
+        from_text = str(params.get("fromText") or "").strip()
+        to_text = str(params.get("toText") or from_text).strip()
+        slot_path = str(
+            params.get("slotPath") or params.get("targetSlotPath") or ""
+        ).strip()
+        if not from_text:
+            raise ValueError("wrap 需要 fromText（要搬运的顶层正文起始段落）。")
+        if not slot_path:
+            raise ValueError("wrap 需要 slotPath（来自 xiumi_component 返回的 slots.path）。")
+        check = page.evaluate(
+            WRAP_COMPONENT_CONTENT_JS,
+            {"fromText": from_text, "toText": to_text, "dryRun": True},
+        )
+        if not isinstance(check, dict) or not check.get("ok"):
+            raise RuntimeError(
+                f"内容搬运预检失败：{(check or {}).get('error') or '未知原因'}"
+            )
+        result = page.evaluate(
+            WRAP_COMPONENT_CONTENT_JS,
+            {
+                "fromText": from_text,
+                "toText": to_text,
+                "slotPath": slot_path,
+                "dryRun": False,
+            },
+        )
+        if not isinstance(result, dict) or not result.get("ok"):
+            raise RuntimeError(
+                f"内容搬运失败：{(result or {}).get('error') or '未知原因'}"
+            )
+        time.sleep(1.2)
+        title, preview, editable = self._read_editor(page)
+        screenshot_path = ""
+        try:
+            shot = self.screenshot({"name": "wrap-content"})
+            screenshot_path = str(shot.get("path") or "")
+        except Exception as exc:
+            _log(f"内容搬运截图失败: {type(exc).__name__}: {exc}")
+        return {
+            "ok": True,
+            "wrapped": True,
+            "slotPath": slot_path,
+            "fromText": from_text,
+            "toText": to_text,
+            "sourceCount": int(result.get("sourceCount") or 0),
+            "sourceKinds": result.get("sourceKinds") or [],
+            "cardTopIndex": result.get("cardTopIndex"),
+            "replacedTargetItem": bool(result.get("replacedTargetItem")),
+            "editor": {
+                "title": title,
+                "textPreview": preview[:800],
+                "editable": editable,
+            },
+            "screenshotPath": screenshot_path,
+            "message": (
+                f"已把 {result.get('sourceCount')} 个顶层内容项搬进模板内容槽，"
+                "组件已移动到原内容位置；尚未保存。请 inspect 并保存读回确认。"
             ),
         }
 
@@ -4356,6 +5176,16 @@ class Bridge:
         selected = cards[index]
         if not selected.get("free"):
             raise RuntimeError(f"素材「{selected.get('title')}」是 VIP/付费素材，已跳过，不会插入。")
+        anchor_text = str(params.get("afterText") or "").strip()
+        position = params.get("position")
+        target: dict[str, Any] | None = None
+        if anchor_text or position is not None:
+            target = self._select_text_target(page, anchor_text, position)
+            if target is None:
+                raise RuntimeError("当前正文没有可用于定位素材的文本 cell。")
+            if target.get("error"):
+                raise RuntimeError(str(target.get("error") or "素材锚点未找到"))
+            time.sleep(0.3)
         before = self._editor_stats(page)
         if not self._click_card_by_selector(
             page, ".tn-tpl-item.tn-lighting-box.tn-tpl-material", int(selected.get("domIndex", index))
@@ -4378,9 +5208,21 @@ class Bridge:
                 "thumbnail": selected.get("thumbnail", ""),
                 "paid": False,
             },
+            "target": (
+                {
+                    "afterText": anchor_text,
+                    "position": position,
+                    "matchedText": target.get("text", ""),
+                    "cellIndex": target.get("index"),
+                    "caretPlacedAfterAnchor": bool(target.get("caretPlacedAfterAnchor")),
+                }
+                if target is not None
+                else None
+            ),
             "editor": {"title": title, "textPreview": preview[:800], "editable": editable},
             "message": (
-                "素材已插入当前光标位置，尚未保存；请在可见窗口预览确认。"
+                ("素材已插入指定段落之后，尚未保存；请在可见窗口预览确认。"
+                 if target is not None else "素材已插入当前光标位置，尚未保存；请在可见窗口预览确认。")
                 if inserted
                 else "已点击素材，但未检测到画布变化；请查看可见窗口确认是否插入。"
             ),
@@ -4859,6 +5701,36 @@ class Bridge:
         page = self._require_page()
         self._open_my_gallery(page, str(params.get("album") or ""))
         card = self._gallery_card_for(page, params)
+        slot_path = str(params.get("slotPath") or "").strip()
+        if slot_path:
+            image_url = str(card.get("url") or card.get("thumbnail") or "").strip()
+            if not image_url:
+                raise RuntimeError("图库图片没有可用地址，无法替换组件图片槽。")
+            set_result = page.evaluate(
+                COMPONENT_SET_IMAGE_JS,
+                [slot_path, self._template_image_src(image_url), ""],
+            )
+            if not isinstance(set_result, dict) or not set_result.get("ok"):
+                raise RuntimeError(
+                    f"替换组件图片槽失败：{(set_result or {}).get('error') or '未找到目标图片槽'}"
+                )
+            title, preview, editable = self._read_editor(page)
+            return {
+                "inserted": False,
+                "replaced": True,
+                "image": {
+                    "id": card.get("id", ""),
+                    "name": card.get("name", ""),
+                    "url": image_url,
+                },
+                "target": {"slotPath": slot_path},
+                "editor": {
+                    "title": title,
+                    "textPreview": preview[:800],
+                    "editable": editable,
+                },
+                "message": "已替换组件内部图片槽，尚未保存；请查看可见窗口并检查保存读回。",
+            }
         target = self._select_text_target(
             page, str(params.get("afterText") or ""), params.get("position")
         )
@@ -6484,6 +7356,7 @@ class Bridge:
         self._opened_article = dict(snapshot)
         self._document_token = uuid.uuid4().hex
         self._edit_inspection = None
+        self.component_history = []
         self._saved_baseline = self._guard_snapshot(page)
         result: dict[str, Any] = {
             "title": snapshot["title"],
@@ -6655,6 +7528,16 @@ class Bridge:
         hierarchy_ratio = round(max_size / body_size, 2) if body_size else 0.0
         decorations = [item for item in content if is_decoration(str(item.get("text") or ""))]
         decoration_segments = len(decorations)
+        component_history = list(self.component_history or [])
+        component_kinds = Counter(
+            str(item.get("kind") or "other") for item in component_history
+        )
+        component_decoration_roles = sorted(
+            kind
+            for kind in component_kinds
+            if kind in ("title", "divider", "card", "follow")
+        )
+        effective_decoration_segments = decoration_segments + len(component_decoration_roles)
         centered_segments = sum(
             1 for item in content if str(item.get("textAlign") or "").lower() == "center"
         )
@@ -6744,9 +7627,9 @@ class Bridge:
             }
         )
 
-        if 1 <= decoration_segments <= 3:
+        if 1 <= effective_decoration_segments <= 3:
             decoration_score = 15.0
-        elif decoration_segments == 4:
+        elif effective_decoration_segments == 4:
             decoration_score = 12.0
         else:
             decoration_score = 7.0
@@ -6756,7 +7639,12 @@ class Bridge:
                 "name": "装饰节奏",
                 "score": decoration_score,
                 "max": 15,
-                "detail": f"识别到 {decoration_segments} 个装饰段，建议 1~3 个。",
+                "detail": (
+                    f"识别到 {decoration_segments} 个文本装饰段"
+                    f" + {len(component_decoration_roles)} 类模板组件装饰"
+                    f"（{', '.join(component_decoration_roles) or '无'}），"
+                    f"合计 {effective_decoration_segments}，建议 1~3 个。"
+                ),
             }
         )
 
@@ -6823,7 +7711,7 @@ class Bridge:
                     "suggestion": "统一正文段落的 marginBottom，建议 16~18px。",
                 }
             )
-        if decoration_segments == 0:
+        if effective_decoration_segments == 0:
             findings.append(
                 {
                     "severity": "medium",
@@ -6831,12 +7719,15 @@ class Bridge:
                     "suggestion": "在 1~3 个转场处加简短分隔线或符号，不要每段都加。",
                 }
             )
-        elif decoration_segments > 4:
+        elif effective_decoration_segments > 4:
             findings.append(
                 {
                     "severity": "medium",
-                    "problem": f"装饰段 {decoration_segments} 个，节奏偏碎。",
-                    "suggestion": "删减到 1~3 个，把装饰留给真正的转场。",
+                    "problem": (
+                        f"装饰合计 {effective_decoration_segments}"
+                        f"（文本 {decoration_segments} + 组件 {len(component_decoration_roles)} 类），节奏偏碎。"
+                    ),
+                    "suggestion": "删减到 1~3 个，把装饰留给真正的转场；同类型重复的模板可合并。",
                 }
             )
         if average_body_chars < 20:
@@ -6872,6 +7763,56 @@ class Bridge:
                 }
             )
 
+        if component_history:
+            if len(component_history) >= 2 and len(component_kinds) == 1:
+                only_kind = next(iter(component_kinds))
+                findings.append(
+                    {
+                        "severity": "low",
+                        "problem": (
+                            f"本次插入的组件类型较单一（{only_kind} 类 × "
+                            f"{len(component_history)} 个）。"
+                        ),
+                        "suggestion": (
+                            "搭配标题 / 分割线 / 卡片等至少 2–3 类组件，"
+                            "让版面有层次和节奏；同时保持同一主题色。"
+                        ),
+                    }
+                )
+            repeated_templates: dict[str, int] = {}
+            for item in component_history:
+                template_id = str(item.get("templateId") or "")
+                if template_id:
+                    repeated_templates[template_id] = repeated_templates.get(template_id, 0) + 1
+            repeated = [
+                (template_id, count)
+                for template_id, count in repeated_templates.items()
+                if count > 2
+            ]
+            if repeated:
+                findings.append(
+                    {
+                        "severity": "low",
+                        "problem": (
+                            "同一模板组件重复使用较多："
+                            + "、".join(f"{tid}×{count}" for tid, count in repeated)
+                            + "。"
+                        ),
+                        "suggestion": "同色系下换用另一种标题/卡片/分割线模板，避免整篇像复制粘贴。",
+                    }
+                )
+            unfilled_total = sum(
+                int(item.get("unfilledSlots") or 0) for item in component_history
+            )
+            if unfilled_total > 0:
+                findings.append(
+                    {
+                        "severity": "medium",
+                        "problem": f"新插入组件仍有约 {unfilled_total} 个占位文字未替换。",
+                        "suggestion": "查看 xiumi_component 返回的 slots（filled=false 的文字格），逐个替换成真实文案。",
+                    }
+                )
+
         metrics: dict[str, Any] = {
             "title": title,
             "url": str(raw.get("url") or page.url or ""),
@@ -6890,7 +7831,22 @@ class Bridge:
             "averageBodyChars": average_body_chars,
             "marginSpread": margin_spread,
             "decorationSegments": decoration_segments,
+            "effectiveDecorationSegments": effective_decoration_segments,
+            "componentDecorationRoles": component_decoration_roles,
             "centeredSegments": centered_segments,
+            "componentHistory": [
+                {
+                    "templateId": item.get("templateId", ""),
+                    "title": item.get("title", ""),
+                    "kind": item.get("kind", "other"),
+                    "anchor": item.get("anchor", ""),
+                    "slots": int(item.get("slots") or 0),
+                    "filled": int(item.get("filled") or 0),
+                    "unfilledSlots": int(item.get("unfilledSlots") or 0),
+                }
+                for item in component_history
+            ],
+            "componentKinds": dict(component_kinds),
             "paragraphs": [item[:60] for item in paragraphs] if include_text else [],
         }
         return {
@@ -7137,6 +8093,7 @@ class Bridge:
         self._opened_article = None
         self._document_token = uuid.uuid4().hex
         self._edit_inspection = None
+        self.component_history = []
         self._scroll_editor_to_top(page)
         self._saved_baseline = self._guard_snapshot(page)
         result: dict[str, Any] = {
@@ -8148,6 +9105,7 @@ class Bridge:
         before_read = self._editor_snapshot(page, paragraph_limit=1)
         before_dom_hash = hashlib.sha256(self._read_editor(page)[1].encode("utf-8")).hexdigest()
         response_evidence: list[dict[str, Any]] = []
+        response_errors: list[dict[str, Any]] = []
 
         def capture(response):
             try:
@@ -8157,6 +9115,17 @@ class Bridge:
                 if response.request.method not in ("POST", "PUT", "PATCH"):
                     return
                 if not re.search(r"/papers?(?:/|$)", parsed.path):
+                    return
+                if response.status >= 400:
+                    try:
+                        body = response.text()[:800]
+                    except Exception:
+                        body = ""
+                    response_errors.append({
+                        "status": int(response.status),
+                        "url": str(response.url)[:300],
+                        "body": body,
+                    })
                     return
                 if not 200 <= response.status < 300:
                     return
@@ -8194,6 +9163,8 @@ class Bridge:
                     acknowledged = True
                     message = str(feedback["success"])
                     break
+                if response_errors:
+                    break
                 if response_evidence:
                     acknowledged = True
                     message = "保存接口返回了图文编号。"
@@ -8205,6 +9176,39 @@ class Bridge:
                 page.evaluate(SAVE_WATCH_STOP_JS)
             except Exception:
                 pass
+        if not acknowledged and response_errors:
+            latest = response_errors[-1]
+            server_message = ""
+            try:
+                parsed = json.loads(str(latest.get("body") or "{}"))
+                server_message = str(parsed.get("message") or "")
+            except Exception:
+                server_message = ""
+            if server_message == "Camus:Failed_OutOfLimit":
+                reason = "saveRejectedOutOfLimit"
+                friendly = (
+                    "秀米账号文件保存数量已达上限（Camus:Failed_OutOfLimit）。"
+                    "请到「我的秀米」清理不用的图文/草稿，或升级会员后再保存；当前稿未保存。"
+                )
+            else:
+                reason = "saveRejected"
+                friendly = (
+                    f"保存被秀米拒绝（HTTP {latest.get('status')}）："
+                    f"{server_message or '服务端未返回原因'}；当前稿未保存。"
+                )
+            return {
+                "saved": False,
+                "saveVerified": False,
+                "reason": reason,
+                "saveFailureReasons": [reason],
+                "serverError": {
+                    "status": latest.get("status"),
+                    "message": server_message,
+                    "url": latest.get("url", ""),
+                    "body": str(latest.get("body") or "")[:800],
+                },
+                "message": friendly,
+            }
         if not acknowledged:
             return {"saved": False, "saveVerified": False,
                     "reason": "saveRejected" if failure else "saveAcknowledgementMissing",
@@ -8869,7 +9873,7 @@ class Bridge:
         self._check_cancelled()
         target_mutations = {"article_write", "article_update", "article_save", "template_apply",
                             "component_insert", "asset_insert", "image_insert", "image_manifest",
-                            "delete_image_cells"}
+                            "delete_image_cells", "wrap_content"}
         if method in target_mutations:
             self._assert_mutation_target(self._require_page(), params)
         handlers = {
@@ -8902,6 +9906,7 @@ class Bridge:
             "template_list": lambda p: self.template_list(p),
             "template_apply": lambda p: self.template_apply(p),
             "component_insert": lambda p: self.component_insert(p),
+            "wrap_content": lambda p: self.wrap_content(p),
             "asset_categories": lambda p: self.asset_categories(),
             "asset_list": lambda p: self.asset_list(p),
             "asset_insert": lambda p: self.asset_insert(p),
@@ -9032,7 +10037,7 @@ def main(argv: list[str]) -> int:
                     break
                 continue
 
-            metadata_methods = {"article_open", "article_new", "article_edit", "article_write", "article_update", "article_save", "compose", "component_insert", "template_apply", "asset_insert", "image_insert", "image_manifest"}
+            metadata_methods = {"article_open", "article_new", "article_edit", "article_write", "article_update", "article_save", "compose", "component_insert", "wrap_content", "template_apply", "asset_insert", "image_insert", "image_manifest"}
             metadata = bridge._operation_metadata() if method in metadata_methods else None
             _write_response({"id": request_id, "ok": True, "result": result, "context": metadata})
             cancel_events.pop(request_id, None)

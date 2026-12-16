@@ -200,6 +200,15 @@ def _semantic_items_from_cells(cells: Any) -> list[dict[str, Any]]:
     sequence keeps text, styles, image sources and decoration order while
     ignoring those structural wrappers.
     """
+    def semantic_src(model: dict[str, Any]) -> str:
+        # Xiumi stores Xiumi-hosted images protocol-relatively ("//img.xiumi.us/...")
+        # but our direct image-slot replacement writes https URLs; after save these
+        # are normalized to "//". Treat both as the same semantic asset.
+        src = str(model.get("src") or "").split("?", 1)[0]
+        if src.startswith("//"):
+            src = "https:" + src
+        return src
+
     items: list[dict[str, Any]] = []
     if not isinstance(cells, list):
         return items
@@ -218,13 +227,11 @@ def _semantic_items_from_cells(cells: Any) -> list[dict[str, Any]]:
                 "style": _semantic_style(model),
             })
         elif kind == "image":
-            src = str(model.get("src") or "").split("?", 1)[0]
-            items.append({"type": "image", "src": src})
+            items.append({"type": "image", "src": semantic_src(model)})
         elif kind == "shape":
             items.append({"type": "shape", "style": _semantic_style(model)})
         elif kind in ("svg", "video", "audio", "iframe"):
-            src = str(model.get("src") or "").split("?", 1)[0]
-            items.append({"type": kind, "src": src})
+            items.append({"type": kind, "src": semantic_src(model)})
     return items
 
 

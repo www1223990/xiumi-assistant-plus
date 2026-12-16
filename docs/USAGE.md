@@ -1,6 +1,6 @@
 # 秀米图文助手 · 使用手册
 
-它在DSH中用可见的Edge窗口操作秀米，支持写新稿、改现稿、编排图片、免费模板与素材，以及学习外部文章的制作方法。当前源码有18个工具，包含 `xiumi_guide` 与 `xiumi_delete_cells`。修改 Python 代码或更新 bundle 后须重新加载插件；Plus 分支已在 DSH 0.3.0-rc.2 上做过真实保存与读回回归，具体覆盖和限制见 [README 的已验证表](../README.md#已验证)。
+它在DSH中用可见的Edge窗口操作秀米，支持写新稿、改现稿、编排图片、免费模板与素材，以及学习外部文章的制作方法。当前源码有19个工具，包含 `xiumi_guide`、`xiumi_wrap` 与 `xiumi_delete_cells`。修改 Python 代码或更新 bundle 后须重新加载插件；Plus 分支已在 DSH 0.3.0-rc.2 上做过真实保存与读回回归，具体覆盖和限制见 [README 的已验证表](../README.md#已验证)。
 
 安装细节见 [README](../README.md)，制作方法见 [PRODUCTION_GUIDE](PRODUCTION_GUIDE.md)，积累机制见 [LEARNING](LEARNING.md)。
 
@@ -77,9 +77,19 @@
 
 免费模板与素材通过对应工具选择；VIP和付费项会跳过。不能因组件看起来有字就假定可替换，要检查可填文字格及结果；不能手打装饰字符假扮图形。
 
+组件编排（0.3.1）：`xiumi_template list/search` 可带 `preview=true` 看模板库当前页截图；`xiumi_component` 和 `xiumi_asset` 的 insert 支持 `afterText` / `position`，用段落文字作锚点把组件放到正确位置。`xiumi_component` 返回的 `slots` 列出新组件全部文字槽位、原文、当前文字与是否已填；未填满时用 `xiumi_edit` 或下一次 `setText` 补齐。`xiumi_guide` 默认返回审美组件配方；组件多样性与颜色/字号纪律见 [AESTHETIC_PLAYBOOK.md](AESTHETIC_PLAYBOOK.md)。批量 components 若都带锚点，每个组件的锚点必须不同。
+
+组件图片槽（0.3.1 增强）：`xiumi_component` 返回的 `imageSlots` 是 Xiumi 原生 image cell（path/src/宽高），可用 `setImages` 在插入时替换，或用 `xiumi_image_insert slotPath=... imageId=...` 在之后替换。图片会沿用模板的尺寸、裁切、约束；不是任意比例都合适。`setText.paragraphs` 可把多段正文写进同一个模板内容槽（多个 `<p>` 保持在同一个 cell 中）；需要严格“一段一 cell”时把段落拆到多个内容卡/组件。
+
+已有内容搬进模板（0.3.1）：先 `xiumi_component` 插入带内容槽的组件（建议插在来源范围最后一段之后），再从返回的 `slots` 里选正文内容槽的 `path`，调用 `xiumi_wrap(slotPath=..., fromText=范围首段, toText=范围末段, confirm=true)`。它会把槽里的占位项替换为来源的顶层文本/图片项，保留独立 cell 与源样式，并把组件移动到原内容位置；来源范围中间不能有其它组件，起止文本锚点必须唯一。保存后仍以 `saveVerified:true` 验收。
+
+`xiumi_review.metrics.componentHistory` 会记录本次插入的组件类型、锚点、槽位数和未填数，用于检查“是否只用了一种组件/是否重复/是否残留占位文字”。
+
 本地图片先 `xiumi_upload`，再 `xiumi_image_insert`；多个图文锚点用 `xiumi_image_manifest` 返回配图对账表。上传和插入都需确认，图片作为独立图片格插入后还要检查实际顺序。`.docx` 抽图可选用 `scripts/demo_doc_workflow.py`，另需 `python-docx`。
 
-容量不够先用 `xiumi_quota action=status` 查看，收到 `quotaBlocked` 时根据返回选项减少图片、改现稿或停止。只有你明确点名要删除的条目，才用 `xiumi_quota action=cleanup`（需 `confirm=true` 且 `items` 非空）；不能自动清理旧文章或图片腾空间。
+容量不够先用 `xiumi_quota action=status` 查看。图文数量读取「我的图文」Angular 的 `totalShowCount`，图库数量读容量文案；如果图库读取被「上次未保存草稿」的恢复提示挡住，或页面改版，则返回 `unknown:true`，不填假数字，也不自动替用户选择恢复/丢弃。收到 `quotaBlocked` 时根据返回选项减少图片、改现稿或停止。只有你明确点名要删除的条目，才用 `xiumi_quota action=cleanup`（需 `confirm=true` 且 `items` 非空）；不能自动清理旧文章或图片腾空间。
+
+艺术标题检索：`xiumi_template search query=艺术字`（或 艺术标题/美术字/装饰标题）会把别名展开为「文字纹理/文字阴影/渐变标题/动态标题/图片标题」等真实检索词并合并去重；`pages=1–10` 控制每个关键词读取页数。返回的 `expandedQueries` 说明实际检索了哪些词，`pagesFetched` 说明读取页数，`items[].id` 是最稳妥的 `templateId`。图片素材库的「艺术字」仍是固定词图。
 
 ## 常见问题
 
@@ -91,6 +101,6 @@
 
 ## 工具索引与限制
 
-18个工具分为：浏览与检查 `xiumi_browser`（open/status/close/站内导航/截图）+ `xiumi_login`；文章 `xiumi_articles/xiumi_edit/xiumi_write/xiumi_compose/xiumi_review`；学习 `xiumi_guide/xiumi_reference`；模板素材 `xiumi_catalog/xiumi_template/xiumi_component/xiumi_asset`；图片与容量 `xiumi_upload/xiumi_image_insert/xiumi_image_manifest/xiumi_delete_cells/xiumi_quota`（status/cleanup）。具体动作见 [README工具清单](../README.md)。
+19个工具分为：浏览与检查 `xiumi_browser`（open/status/close/站内导航/截图）+ `xiumi_login`；文章 `xiumi_articles/xiumi_edit/xiumi_write/xiumi_compose/xiumi_review`；学习 `xiumi_guide/xiumi_reference`；模板素材 `xiumi_catalog/xiumi_template/xiumi_component/xiumi_wrap/xiumi_asset`；图片与容量 `xiumi_upload/xiumi_image_insert/xiumi_image_manifest/xiumi_delete_cells/xiumi_quota`（status/cleanup）。具体动作见 [README工具清单](../README.md)。
 
 主要支持Windows与系统Edge；需要本机运行依赖，不自动发布到微信公众号。页面改版可能使选择器失效，届时应如实停止。交互、手机与微信端须分别实测；保存验收已做过无图与有图两轮真实端到端实测，更新代码后需重载插件。

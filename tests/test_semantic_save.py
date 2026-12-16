@@ -38,6 +38,19 @@ def test_semantic_signature_detects_text_style_and_image_order():
     assert semantic_model_signature(base) != semantic_model_signature(reordered)
 
 
+def test_semantic_signature_treats_protocol_relative_and_https_images_as_same():
+    protocol_relative = [leaf_image("//img.example/a.png")]
+    https = [leaf_image("https://img.example/a.png")]
+    assert semantic_model_signature(protocol_relative) == semantic_model_signature(https)
+    # Query strings are still stripped for both forms.
+    assert semantic_model_signature(
+        [leaf_image("//img.example/a.png?x-oss-process=style/xmwebp")]
+    ) == semantic_model_signature(protocol_relative)
+    assert semantic_model_signature(https) != semantic_model_signature(
+        [leaf_image("https://img.example/b.png")]
+    )
+
+
 def test_content_equivalent_accepts_save_normalization_with_same_semantics():
     baseline = {
         "modelHash": "before-normalization",

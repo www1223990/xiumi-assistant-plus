@@ -1,6 +1,6 @@
 {
   "name": "@local/xiumi-assistant",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Visible-browser Xiumi editor assistant for DSH (Plus fork)",
